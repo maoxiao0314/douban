@@ -27,6 +27,7 @@ source = { virtual = "." }
 dependencies = [
     { name = "flask" },
     { name = "psycopg", extra = ["binary"] },
+    { name = "werkzeug" },
 ]
 
 [package.dev-dependencies]
@@ -39,6 +40,7 @@ dev = [
 requires-dist = [
     { name = "flask", specifier = ">=3.1,<4" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.2,<4" },
+    { name = "werkzeug", specifier = ">=3.1,<4" },
 ]
 
 [package.metadata.requires-dev]

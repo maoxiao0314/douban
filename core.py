@@ -63,7 +63,7 @@ def init_request(app):
             g.user = (
                 db()
                 .execute(
-                    "SELECT id, username, nickname FROM app_user WHERE id = %s AND username IS NOT NULL",
+                    "SELECT id, nickname FROM app_user WHERE id = %s AND username IS NOT NULL",
                     (session["user_id"],),
                 )
                 .fetchone()

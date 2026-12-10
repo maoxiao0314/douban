@@ -492,7 +492,8 @@ class WebTests(WebDatabaseCase):
         writer, writer_id = self.member("writer")
         self.assertIn("影友writer", self.page(follower, "/social"))
         self.post(writer, self.detail + "/rating", stars="3")
-        self.post(writer, self.detail + "/review", body="关注动态中的真实记录")
+        body = "关注动态中的真实记录\n第二行短评"
+        self.post(writer, self.detail + "/review", body=body)
         second = self.fixture_movie("web-b", "业务乙片")
         third = self.fixture_movie("web-c", "业务丙片")
         self.post(writer, f"/movies/{second}/review", body="更新的一条短评")
@@ -509,7 +510,7 @@ class WebTests(WebDatabaseCase):
         for part in (
             "影友writer",
             "我关注的人（1）",
-            "关注动态中的真实记录",
+            f'<p class="user-text">{body}</p>',
             "业务甲片",
             "3 星",
             "2 星",

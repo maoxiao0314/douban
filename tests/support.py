@@ -1,4 +1,4 @@
-"""每个测试类使用当前 Docker 实例中新建的临时库。"""
+"""每个数据库测试类使用独立的临时 PostgreSQL 数据库。"""
 
 import unittest
 from uuid import uuid4

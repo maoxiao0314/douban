@@ -12,7 +12,7 @@
     <a href="{{ url_for('movie_detail', movie_id=entry.movie_id) }}">{{ entry.title }}</a>
     {% if entry.stars is not none %}· {{ entry.stars }} 星{% endif %}
     · <time datetime="{{ entry.published_at.isoformat() }}">{{ entry.published_at.strftime('%Y-%m-%d %H:%M') }}</time>
-    {% if entry.body %}<p>{{ entry.body }}</p>{% endif %}
+    {% if entry.body %}<p class="user-text">{{ entry.body }}</p>{% endif %}
   </li>
   {% endfor %}
 </ul>

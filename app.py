@@ -114,7 +114,7 @@ def ranking():
     movies = (
         db()
         .execute(
-            """SELECT m.id, m.title, m.release_year, round(s.avg_stars, 2) AS display_stars, s.rating_count
+            """SELECT m.id, m.title, round(s.avg_stars, 2) AS display_stars, s.rating_count
            FROM movie_stats s JOIN movie m ON m.id = s.movie_id
            WHERE s.rating_count > 0
            ORDER BY s.avg_stars DESC, s.rating_count DESC, m.id"""
