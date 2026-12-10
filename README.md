@@ -58,6 +58,7 @@ uv run --locked python -m unittest discover -s tests -v
 | 材料 | 内容 |
 | --- | --- |
 | [数据库设计](docs/数据库设计.md) · [schema.sql](schema.sql) | ER 图、逐字段字典、约束与索引、统计与动态视图 |
+| [数据库设计审查](docs/数据库设计审查.md) · [AI 使用日志](docs/AI使用日志.md) | 学生提出的七项判断、数据库只读实测、待确认的调整及实际分工 |
 | [采集脚本](scripts/collect.py) · [清洗后的数据](data/movies.json) · [导入程序](manage.py) | 公开来源、清洗与署名、事务导入 |
 | [测试记录](docs/测试记录.md) | 测试步骤、输入、预期和实际结果 |
 | [项目完成报告 PDF](docs/项目完成报告.pdf) · [Markdown 版](docs/项目完成报告.md) | 仓库地址、系统与 API、AI 使用日志、问题修正及原题核对 |
