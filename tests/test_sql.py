@@ -1,0 +1,255 @@
+import json
+from datetime import datetime
+from decimal import Decimal
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import psycopg
+from psycopg import sql
+
+from manage import import_file
+from tests.support import SAMPLE, DatabaseCase
+
+
+class PostgreSQLTests(DatabaseCase):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(self.conn.transaction(force_rollback=True))
+
+    def user(self, name):
+        return next(
+            self.conn.execute(
+                """INSERT INTO app_user (username, password_hash, nickname)
+               VALUES (%s, 'test-only-hash', %s) RETURNING id""",
+                (name, name),
+            )
+        )["id"]
+
+    def movie(self):
+        return next(
+            self.conn.execute(
+                """INSERT INTO movie (douban_id, title, release_year, synopsis, douban_score,
+                                  douban_rating_count, source_url, collected_at)
+               VALUES ('test', '测试电影', 2000, '事务测试用电影', 9.9,
+                       3000, 'https://example.invalid/test', now()) RETURNING id"""
+            )
+        )["id"]
+
+    def assert_rejected(self, statement, params, sqlstate):
+        with self.assertRaises(psycopg.IntegrityError) as result:
+            with self.conn.transaction():
+                self.conn.execute(statement, params)
+        self.assertEqual(result.exception.sqlstate, sqlstate)
+
+    def snapshot(self):
+        tables = self.conn.execute(
+            """SELECT tablename FROM pg_tables WHERE schemaname = current_schema()
+               ORDER BY tablename"""
+        )
+        result = {}
+        for table in tables:
+            name = table["tablename"]
+            query = sql.SQL("SELECT to_jsonb(t) AS row FROM {} t ORDER BY to_jsonb(t)").format(
+                sql.Identifier(name)
+            )
+            result[name] = [r["row"] for r in self.conn.execute(query)]
+        return result
+
+    def test_rating_range_unique_username_and_foreign_key(self):
+        user = self.user("alice")
+        movie = self.movie()
+        insert = "INSERT INTO rating (user_id, movie_id, stars) VALUES (%s, %s, %s)"
+        for stars in (0, 6):
+            with self.subTest(stars=stars):
+                self.assert_rejected(insert, (user, movie, stars), "23514")
+        self.assert_rejected(insert, (user, movie, None), "23502")
+        self.assert_rejected(insert, (user, -1, 4), "23503")
+        self.conn.execute(insert, (user, movie, 3))
+        self.assert_rejected(insert, (user, movie, 5), "23505")
+        self.assert_rejected(
+            "INSERT INTO app_user(username, password_hash, nickname) VALUES (%s, 'hash', '甲')",
+            ("alice",),
+            "23505",
+        )
+
+    def test_review_likes_and_follows_constraints(self):
+        alice = self.user("alice")
+        bob = self.user("bob")
+        movie = self.movie()
+        like = "INSERT INTO review_like(user_id, reviewer_id, movie_id) VALUES (%s, %s, %s)"
+        follow = "INSERT INTO user_follow(follower_id, followed_id) VALUES (%s, %s)"
+        self.assert_rejected(like, (alice, bob, movie), "23503")
+        self.conn.execute(
+            "INSERT INTO short_review(user_id, movie_id, body) VALUES (%s, %s, '短评')",
+            (bob, movie),
+        )
+        self.conn.execute(like, (alice, bob, movie))
+        self.assert_rejected(like, (alice, bob, movie), "23505")
+        self.assert_rejected(like, (bob, bob, movie), "23514")
+        self.conn.execute(follow, (alice, bob))
+        self.assert_rejected(follow, (alice, bob), "23505")
+        self.assert_rejected(follow, (alice, alice), "23514")
+        self.conn.execute(
+            "DELETE FROM short_review WHERE user_id = %s AND movie_id = %s", (bob, movie)
+        )
+        self.assertEqual(next(self.conn.execute("SELECT count(*) FROM review_like"))["count"], 0)
+
+    def test_statistics_for_empty_insert_update_delete(self):
+        movie = self.movie()
+
+        def assert_stats(average, distribution):
+            row = next(self.conn.execute("SELECT * FROM movie_stats WHERE movie_id = %s", (movie,)))
+            self.assertEqual(row["avg_stars"], average)
+            self.assertEqual(row["rating_count"], sum(distribution))
+            self.assertEqual([row[f"star_{n}"] for n in range(1, 6)], distribution)
+
+        assert_stats(None, [0, 0, 0, 0, 0])
+        users = [self.user(f"reader{n}") for n in range(1, 6)]
+        for n, user in enumerate(users, 1):
+            self.conn.execute(
+                "INSERT INTO rating(user_id, movie_id, stars) VALUES (%s, %s, %s)", (user, movie, n)
+            )
+        assert_stats(Decimal("3"), [1, 1, 1, 1, 1])
+        self.conn.execute(
+            "UPDATE rating SET stars = 5 WHERE user_id = %s AND movie_id = %s", (users[0], movie)
+        )
+        assert_stats(Decimal("3.8"), [0, 1, 1, 1, 2])
+        self.conn.execute(
+            "DELETE FROM rating WHERE user_id = %s AND movie_id = %s", (users[0], movie)
+        )
+        assert_stats(Decimal("3.5"), [0, 1, 1, 1, 1])
+        self.conn.execute("DELETE FROM rating WHERE movie_id = %s", (movie,))
+        assert_stats(None, [0, 0, 0, 0, 0])
+
+    def test_import_matches_every_source_field(self):
+        movies = json.loads(SAMPLE.read_text(encoding="utf-8"))
+        import_file(self.conn, SAMPLE)
+        self.assertEqual(
+            next(self.conn.execute("SELECT count(*) FROM movie"))["count"], len(movies)
+        )
+        self.assertTrue(any(len(x["directors"]) > 1 for x in movies))
+        for source in movies:
+            with self.subTest(title=source["title"]):
+                row = next(
+                    self.conn.execute(
+                        "SELECT * FROM movie WHERE douban_id = %s", (source["source_id"],)
+                    )
+                )
+                expected = {
+                    "title": source["title"],
+                    "release_year": source["year"],
+                    "synopsis": source["synopsis"],
+                    "douban_score": Decimal(str(source["source_rating"])),
+                    "douban_rating_count": source["source_rating_count"],
+                    "source_url": source["source_url"],
+                    "collected_at": datetime.fromisoformat(source["collected_at"]),
+                }
+                self.assertEqual({key: row[key] for key in expected}, expected)
+                movie = row["id"]
+                directors = self.conn.execute(
+                    """SELECT d.name FROM movie_director md JOIN director d ON d.id = md.director_id
+                       WHERE md.movie_id = %s ORDER BY md.position""",
+                    (movie,),
+                )
+                self.assertEqual([d["name"] for d in directors], source["directors"])
+                tags = self.conn.execute(
+                    """SELECT t.name FROM movie_tag mt JOIN tag t ON t.id = mt.tag_id
+                       WHERE mt.movie_id = %s""",
+                    (movie,),
+                )
+                self.assertCountEqual([t["name"] for t in tags], source["tags"])
+                reviews = self.conn.execute(
+                    """SELECT s.douban_comment_id, s.source_url, s.body, s.created_at,
+                              r.stars, r.created_at AS rated_at, u.douban_user_id, u.nickname,
+                              u.username, u.password_hash, u.registered_at
+                       FROM short_review s JOIN rating r USING (user_id, movie_id)
+                       JOIN app_user u ON u.id = s.user_id WHERE s.movie_id = %s""",
+                    (movie,),
+                )
+                by_source_id = {r["douban_comment_id"]: r for r in reviews}
+                self.assertEqual(set(by_source_id), {c["source_id"] for c in source["comments"]})
+                for comment in source["comments"]:
+                    review = by_source_id[comment["source_id"]]
+                    posted = datetime.fromisoformat(comment["published_at"])
+                    expected_review = {
+                        "douban_comment_id": comment["source_id"],
+                        "source_url": comment["source_url"],
+                        "body": comment["body"],
+                        "created_at": posted,
+                        "stars": comment["stars"],
+                        "rated_at": posted,
+                        "douban_user_id": comment["author_id"],
+                        "nickname": comment["nickname"],
+                        "username": None,
+                        "password_hash": None,
+                        "registered_at": None,
+                    }
+                    self.assertEqual(review, expected_review)
+
+    def test_reimport_preserves_local_users_ratings_lists_likes_and_follow(self):
+        import_file(self.conn, SAMPLE)
+        user = self.user("local")
+        review = next(
+            self.conn.execute(
+                "SELECT user_id, movie_id FROM short_review ORDER BY movie_id, user_id LIMIT 1"
+            )
+        )
+        movie, author = review["movie_id"], review["user_id"]
+        self.conn.execute(
+            "INSERT INTO rating(user_id, movie_id, stars) VALUES (%s, %s, 1)", (user, movie)
+        )
+        self.conn.execute(
+            "INSERT INTO short_review(user_id, movie_id, body) VALUES (%s, %s, '本地短评')",
+            (user, movie),
+        )
+        self.conn.execute(
+            "INSERT INTO watch_mark(user_id, movie_id, status) VALUES (%s, %s, 'wish')",
+            (user, movie),
+        )
+        self.conn.execute(
+            "INSERT INTO review_like(user_id, reviewer_id, movie_id) VALUES (%s, %s, %s)",
+            (user, author, movie),
+        )
+        self.conn.execute(
+            "INSERT INTO user_follow(follower_id, followed_id) VALUES (%s, %s)", (user, author)
+        )
+        listing = next(
+            self.conn.execute(
+                "INSERT INTO movie_list(owner_id, name) VALUES (%s, '收藏') RETURNING id", (user,)
+            )
+        )
+        self.conn.execute(
+            "INSERT INTO list_item(list_id, movie_id, note) VALUES (%s, %s, '推荐语')",
+            (listing["id"], movie),
+        )
+        before = self.snapshot()
+        import_file(self.conn, SAMPLE)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_failed_second_movie_rolls_back_entire_import(self):
+        movies = json.loads(SAMPLE.read_text(encoding="utf-8"))
+        second = movies[1]["source_id"]
+        self.conn.execute(
+            sql.SQL("ALTER TABLE movie ADD CHECK (douban_id <> {})").format(sql.Literal(second))
+        )
+        before = self.snapshot()
+        with self.assertRaises(psycopg.errors.CheckViolation):
+            import_file(self.conn, SAMPLE)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_invalid_movie_lists_preserve_existing_import(self):
+        import_file(self.conn, SAMPLE)
+        before = self.snapshot()
+        movies = json.loads(SAMPLE.read_text(encoding="utf-8"))
+        first = dict(movies[0], title="本次未能提交的片名")
+        second = movies[1]
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "invalid.json"
+            for field in ("directors", "tags", "comments"):
+                for bad_value in ([], "错误类型"):
+                    with self.subTest(field=field, bad_value=bad_value):
+                        data = [first, {**second, field: bad_value}]
+                        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+                        with self.assertRaisesRegex(ValueError, f"{second['source_id']}.*{field}"):
+                            import_file(self.conn, path)
+                        self.assertEqual(self.snapshot(), before)
