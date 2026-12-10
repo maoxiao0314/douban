@@ -11,6 +11,35 @@ from manage import import_file
 from tests.support import SAMPLE, DatabaseCase
 
 
+def movie_snapshot(source_id):
+    """两名测试作者各自评价每部测试片，短评编号按作品区分。"""
+    url = f"https://example.invalid/movie/{source_id}"
+    return {
+        "source_id": source_id,
+        "source_url": url,
+        "title": f"导入测试片 {source_id}",
+        "year": 2000,
+        "directors": ["测试导演"],
+        "tags": ["测试类型"],
+        "synopsis": "用来验证整批导入的影片。",
+        "source_rating": 7.2,
+        "source_rating_count": 100,
+        "collected_at": "2026-01-02T08:00:00+08:00",
+        "comments": [
+            {
+                "source_id": f"{source_id}-{stars}",
+                "source_url": f"{url}/review/{stars}",
+                "author_id": f"test-reader-{stars}",
+                "nickname": f"测试读者{stars}",
+                "stars": stars,
+                "body": f"测试短评{stars}",
+                "published_at": "2026-01-01T08:00:00+08:00",
+            }
+            for stars in (1, 5)
+        ],
+    }
+
+
 class PostgreSQLTests(DatabaseCase):
     def setUp(self):
         super().setUp()
@@ -55,11 +84,11 @@ class PostgreSQLTests(DatabaseCase):
             result[name] = [r["row"] for r in self.conn.execute(query)]
         return result
 
-    def import_snapshots(self, *movies):
+    def import_snapshots(self, *movies, replace_source_reviews=False):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "movies.json"
             path.write_text(json.dumps(movies, ensure_ascii=False), encoding="utf-8")
-            return import_file(self.conn, path)
+            return import_file(self.conn, path, replace_source_reviews=replace_source_reviews)
 
     def test_rating_range_unique_username_and_foreign_key(self):
         user = self.user("alice")
@@ -129,9 +158,19 @@ class PostgreSQLTests(DatabaseCase):
 
     def test_import_matches_every_source_field(self):
         movies = json.loads(SAMPLE.read_text(encoding="utf-8"))
-        import_file(self.conn, SAMPLE)
+        comments = [c for film in movies for c in film["comments"]]
+        nicknames = {c["author_id"]: c["nickname"] for c in comments}
+        self.assertEqual(import_file(self.conn, SAMPLE), (len(movies), len(comments), 0))
         self.assertEqual(
             next(self.conn.execute("SELECT count(*) FROM movie"))["count"], len(movies)
+        )
+        self.assertEqual(
+            self.conn.execute(
+                """SELECT (SELECT count(*) FROM app_user) AS authors,
+                          (SELECT count(*) FROM rating) AS ratings,
+                          (SELECT count(*) FROM short_review) AS reviews"""
+            ).fetchone(),
+            {"authors": len(nicknames), "ratings": len(comments), "reviews": len(comments)},
         )
         self.assertTrue(any(len(x["directors"]) > 1 for x in movies))
         for source in movies:
@@ -185,7 +224,7 @@ class PostgreSQLTests(DatabaseCase):
                         "stars": comment["stars"],
                         "rated_at": posted,
                         "douban_user_id": comment["author_id"],
-                        "nickname": comment["nickname"],
+                        "nickname": nicknames[comment["author_id"]],
                         "username": None,
                         "password_hash": None,
                         "registered_at": None,
@@ -193,7 +232,7 @@ class PostgreSQLTests(DatabaseCase):
                     self.assertEqual(review, expected_review)
 
     def test_import_skips_whole_older_and_equal_snapshots(self):
-        original, other, *_ = json.loads(SAMPLE.read_text(encoding="utf-8"))
+        original, other = movie_snapshot("test-a"), movie_snapshot("test-b")
         comment = original["comments"][0]
         later = (datetime.fromisoformat(original["collected_at"]) + timedelta(days=1)).isoformat()
         newest = dict(
@@ -247,11 +286,14 @@ class PostgreSQLTests(DatabaseCase):
         self.assertEqual(next(self.conn.execute("SELECT count(*) FROM movie"))["count"], 2)
 
     def test_reimport_preserves_local_users_ratings_lists_likes_and_follow(self):
-        import_file(self.conn, SAMPLE)
+        first, second = movie_snapshot("test-a"), movie_snapshot("test-b")
+        self.import_snapshots(first, second)
+        self.assertEqual(next(self.conn.execute("SELECT count(*) FROM app_user"))["count"], 2)
         user = self.user("local")
         review = next(
             self.conn.execute(
-                "SELECT user_id, movie_id FROM short_review ORDER BY movie_id, user_id LIMIT 1"
+                "SELECT user_id, movie_id FROM short_review WHERE douban_comment_id = %s",
+                (first["comments"][0]["source_id"],),
             )
         )
         movie, author = review["movie_id"], review["user_id"]
@@ -283,48 +325,116 @@ class PostgreSQLTests(DatabaseCase):
             (listing["id"], movie),
         )
         before = self.snapshot()
-        self.assertEqual(import_file(self.conn, SAMPLE), (0, 0, len(before["movie"])))
+        self.assertEqual(self.import_snapshots(first, second), (0, 0, 2))
         self.assertEqual(self.snapshot(), before)
 
-        newer = json.loads(SAMPLE.read_text(encoding="utf-8"))[0]
-        newer["collected_at"] = (
-            datetime.fromisoformat(newer["collected_at"]) + timedelta(days=1)
-        ).isoformat()
+        newer = dict(first, collected_at="2026-01-03T08:00:00+08:00")
         self.assertEqual(self.import_snapshots(newer), (1, len(newer["comments"]), 0))
         after = self.snapshot()
-        for records in (after["movie"], before["movie"]):
-            for record in records:
-                del record["collected_at"]
+        old_movie = next(m for m in before["movie"] if m["id"] == movie)
+        new_movie = next(m for m in after["movie"] if m["id"] == movie)
+        self.assertEqual(
+            datetime.fromisoformat(new_movie["collected_at"]),
+            datetime.fromisoformat(newer["collected_at"]),
+        )
+        old_movie["collected_at"] = new_movie["collected_at"]
         self.assertEqual(after, before)
 
     def test_failed_second_movie_rolls_back_entire_import(self):
-        movies = json.loads(SAMPLE.read_text(encoding="utf-8"))
-        second = movies[1]["source_id"]
+        first, second = movie_snapshot("test-a"), movie_snapshot("test-b")
         self.conn.execute(
-            sql.SQL("ALTER TABLE movie ADD CHECK (douban_id <> {})").format(sql.Literal(second))
+            sql.SQL("ALTER TABLE movie ADD CHECK (douban_id <> {})").format(
+                sql.Literal(second["source_id"])
+            )
         )
         before = self.snapshot()
         with self.assertRaises(psycopg.errors.CheckViolation):
-            import_file(self.conn, SAMPLE)
+            self.import_snapshots(first, second)
         self.assertEqual(self.snapshot(), before)
 
-    def test_invalid_movie_lists_preserve_existing_import(self):
-        import_file(self.conn, SAMPLE)
+    def test_replace_removes_only_missing_source_evaluations_on_newer_movies(self):
+        first, other = movie_snapshot("test-a"), movie_snapshot("test-b")
+        self.import_snapshots(first, other)
+        removed, kept = first["comments"]
+        old = next(
+            self.conn.execute(
+                "SELECT user_id, movie_id FROM short_review WHERE douban_comment_id = %s",
+                (removed["source_id"],),
+            )
+        )
+        user = self.user("local")
+        self.conn.execute(
+            "INSERT INTO user_follow(follower_id, followed_id) VALUES (%s, %s)",
+            (user, old["user_id"]),
+        )
+        self.conn.execute(
+            "INSERT INTO short_review(user_id, movie_id, body) VALUES (%s, %s, '本地短评')",
+            (user, old["movie_id"]),
+        )
+        self.conn.execute(
+            "INSERT INTO rating(user_id, movie_id, stars) VALUES (%s, %s, 3)",
+            (user, old["movie_id"]),
+        )
         before = self.snapshot()
-        movies = json.loads(SAMPLE.read_text(encoding="utf-8"))
-        for movie in movies[:2]:
-            movie["collected_at"] = (
-                datetime.fromisoformat(movie["collected_at"]) + timedelta(days=1)
-            ).isoformat()
-        first = dict(movies[0], title="本次未能提交的片名")
-        second = movies[1]
-        with TemporaryDirectory() as directory:
-            path = Path(directory) / "invalid.json"
-            for field in ("directors", "tags", "comments"):
-                for bad_value in ([], "错误类型"):
-                    with self.subTest(field=field, bad_value=bad_value):
-                        data = [first, {**second, field: bad_value}]
-                        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-                        with self.assertRaisesRegex(ValueError, f"{second['source_id']}.*{field}"):
-                            import_file(self.conn, path)
-                        self.assertEqual(self.snapshot(), before)
+        newest = dict(first, comments=[kept], collected_at="2026-01-04T00:00:00Z")
+        self.assertEqual(self.import_snapshots(newest, replace_source_reviews=True), (1, 1, 0))
+        current = self.snapshot()
+        for table in current:
+            if table in ("short_review", "rating"):
+                expected = [
+                    row
+                    for row in before[table]
+                    if (row["user_id"], row["movie_id"]) != (old["user_id"], old["movie_id"])
+                ]
+                self.assertEqual(current[table], expected)
+            elif table != "movie":
+                self.assertEqual(current[table], before[table])
+        self.assertEqual(
+            self.import_snapshots(
+                first, dict(newest, comments=[removed]), replace_source_reviews=True
+            ),
+            (0, 0, 2),
+        )
+        self.assertEqual(self.snapshot(), current)
+
+    def test_replace_rolls_back_before_removing_or_reassigning_liked_review(self):
+        original = movie_snapshot("test-b")
+        self.import_snapshots(original)
+        liked, kept = original["comments"]
+        self.conn.execute(
+            """INSERT INTO review_like(user_id, reviewer_id, movie_id)
+               SELECT %s, user_id, movie_id FROM short_review WHERE douban_comment_id = %s""",
+            (self.user("local"), liked["source_id"]),
+        )
+        before = self.snapshot()
+        for comments in ([kept], [dict(liked, source_id="replacement"), kept]):
+            newer = dict(original, comments=comments, collected_at="2026-01-04T00:00:00Z")
+            with self.subTest(comments=comments):
+                with self.assertRaisesRegex(ValueError, f"{liked['source_id']}.*点赞"):
+                    self.import_snapshots(
+                        movie_snapshot("test-a"), newer, replace_source_reviews=True
+                    )
+                self.assertEqual(self.snapshot(), before)
+        newer = dict(
+            original,
+            comments=[dict(liked, body="来源更新了内容")],
+            collected_at="2026-01-04T00:00:00Z",
+        )
+        self.assertEqual(self.import_snapshots(newer, replace_source_reviews=True), (1, 1, 0))
+        current = self.snapshot()
+        self.assertEqual(current["review_like"], before["review_like"])
+        self.assertEqual([r["body"] for r in current["short_review"]], ["来源更新了内容"])
+
+    def test_invalid_movie_lists_preserve_existing_import(self):
+        first, second = movie_snapshot("test-a"), movie_snapshot("test-b")
+        self.import_snapshots(first, second)
+        before = self.snapshot()
+        later = "2026-01-03T08:00:00+08:00"
+        first = dict(first, title="本次未能提交的片名", collected_at=later)
+        second = dict(second, collected_at=later)
+        for field in ("directors", "tags", "comments"):
+            for bad_value in ([], "错误类型"):
+                with self.subTest(field=field, bad_value=bad_value):
+                    with self.assertRaisesRegex(ValueError, f"{second['source_id']}.*{field}"):
+                        self.import_snapshots(first, {**second, field: bad_value})
+                    self.assertEqual(self.snapshot(), before)

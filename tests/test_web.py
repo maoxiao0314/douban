@@ -2,6 +2,7 @@
 
 import json
 import re
+from decimal import ROUND_HALF_UP, Decimal
 from html import unescape
 
 from app import app
@@ -9,29 +10,99 @@ from manage import import_file
 from tests.support import SAMPLE, DatabaseCase
 
 
-class WebTests(DatabaseCase):
+class WebDatabaseCase(DatabaseCase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
         old_config = {key: app.config[key] for key in ("DATABASE", "TESTING")}
         cls.addClassCleanup(app.config.update, old_config)
         app.config.update(DATABASE=cls.test_dsn, TESTING=True)
-        import_file(cls.conn, SAMPLE)
-        cls.movies = {
-            row["title"]: row["id"] for row in cls.conn.execute("SELECT id, title FROM movie")
-        }
-
-    def setUp(self):
-        self.guest = app.test_client()
-        self.movie = self.movies["肖申克的救赎"]
-        self.detail = f"/movies/{self.movie}"
-        # HTTP 请求各自提交。移除本用例新建账号会级联还原导入后的评分及社区记录。
-        self.addCleanup(self.conn.execute, "DELETE FROM app_user WHERE username IS NOT NULL")
 
     def page(self, client, path, **query):
         response = client.get(path, query_string=query)
         self.assertEqual(response.status_code, 200, path)
         return response.get_data(as_text=True)
+
+
+class ArchiveWebTests(WebDatabaseCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        sources = json.loads(SAMPLE.read_text(encoding="utf-8"))
+        import_file(cls.conn, SAMPLE)
+        ids = {m["douban_id"]: m["id"] for m in cls.conn.execute("SELECT id, douban_id FROM movie")}
+        cls.movies = {ids[m["source_id"]]: m for m in sources}
+
+    def test_archive_catalogue_search_and_tags(self):
+        client = app.test_client()
+        tags = {tag for m in self.movies.values() for tag in m["tags"]}
+        options = re.findall(r'<option value="([^"]+)"', self.page(client, "/"))
+        self.assertCountEqual([unescape(value) for value in options], tags)
+        keyword = next(iter(self.movies.values()))["title"][:2]
+        for tag in ["", *sorted(tags)]:
+            for q in ("", keyword):
+                with self.subTest(q=q, tag=tag):
+                    page = self.page(client, "/", q=q, tag=tag)
+                    links = re.findall(r'class="film-title" href="/movies/(\d+)">([^<]*)</a>', page)
+                    expected = [
+                        (movie_id, m["title"])
+                        for movie_id, m in self.movies.items()
+                        if q.casefold() in m["title"].casefold() and (not tag or tag in m["tags"])
+                    ]
+                    self.assertCountEqual(
+                        [(int(i), unescape(title)) for i, title in links], expected
+                    )
+        self.assertIn("没有找到匹配的电影", self.page(client, "/", q="没有这部电影"))
+
+    def test_archive_details_and_ranking(self):
+        client = app.test_client()
+        nicknames = {
+            c["author_id"]: c["nickname"] for m in self.movies.values() for c in m["comments"]
+        }
+        scores = []
+        for movie_id, source in self.movies.items():
+            with self.subTest(movie=source["title"]):
+                detail = unescape(self.page(client, f"/movies/{movie_id}"))
+                stars = [c["stars"] for c in source["comments"]]
+                mean = Decimal(sum(stars)) / len(stars)
+                display = mean.quantize(Decimal(".01"), rounding=ROUND_HALF_UP)
+                scores.append((mean, len(stars), movie_id, str(display)))
+                for part in (
+                    source["title"],
+                    str(source["year"]),
+                    " / ".join(source["directors"]),
+                    *source["tags"],
+                    source["synopsis"],
+                    source["source_url"],
+                    f"豆瓣评分 {source['source_rating']:.1f} / 10（{source['source_rating_count']} 人）",
+                    f'<strong class="large-score">{display}</strong>',
+                    f"{len(stars)} 人评分",
+                ):
+                    self.assertIn(part, detail)
+                self.assertEqual(
+                    [int(n) for n in re.findall(r"<td>(\d+) 人</td>", detail)],
+                    [stars.count(i) for i in range(1, 6)],
+                )
+                for comment in source["comments"]:
+                    self.assertIn(nicknames[comment["author_id"]], detail)
+                    self.assertIn(comment["body"], detail)
+                    self.assertIn(comment["source_url"], detail)
+        ranking = re.findall(
+            r'<a href="/movies/(\d+)">[^<]*</a></td>\s*<td>([\d.]+)</td><td>(\d+)</td>',
+            self.page(client, "/ranking"),
+        )
+        scores.sort(key=lambda row: (-row[0], -row[1], row[2]))
+        self.assertEqual(ranking, [(str(i), display, str(n)) for _, n, i, display in scores])
+        self.assertEqual(client.get(f"/movies/{max(self.movies) + 1}").status_code, 404)
+
+
+class WebTests(WebDatabaseCase):
+    def setUp(self):
+        self.guest = app.test_client()
+        self.movie = self.fixture_movie("web-a", "业务甲片")
+        self.detail = f"/movies/{self.movie}"
+        # HTTP 请求各自提交，删除本用例账号会级联清理其评分及社区记录。
+        self.addCleanup(self.conn.execute, "DELETE FROM app_user WHERE username IS NOT NULL")
 
     def post(self, client, path, expected=303, **fields):
         # 登录前取登录表单，登录后任一含退出按钮的页面都携带本会话的令牌。
@@ -56,7 +127,7 @@ class WebTests(DatabaseCase):
             self.conn.execute(
                 """INSERT INTO movie (douban_id, title, release_year, synopsis, douban_score,
                                   douban_rating_count, source_url, collected_at)
-               VALUES (%s, %s, 2000, '榜单测试片', 0, 0, 'https://example.invalid/', now())
+               VALUES (%s, %s, 2000, '业务测试片', 0, 0, 'https://example.invalid/', now())
                RETURNING id""",
                 (identifier, title),
             )
@@ -74,7 +145,15 @@ class WebTests(DatabaseCase):
         )
         self.post(self.guest, "/register", 409, nickname="重名用户", **credentials)
         self.post(self.guest, "/login", 401, username="reader", password="wrong")
-        self.post(self.guest, "/login", 401, username="1289463", password="lab-test-pass")
+        source_id = "test-source-author"
+        self.conn.execute(
+            "INSERT INTO app_user (douban_user_id, nickname, registered_at) VALUES (%s, '来源读者', NULL)",
+            (source_id,),
+        )
+        self.addCleanup(
+            self.conn.execute, "DELETE FROM app_user WHERE douban_user_id = %s", (source_id,)
+        )
+        self.post(self.guest, "/login", 401, username=source_id, password="lab-test-pass")
         self.post(self.guest, "/login", **credentials)
         self.assertIn("小读", self.page(self.guest, "/social"))
         account = self.conn.execute(
@@ -90,41 +169,10 @@ class WebTests(DatabaseCase):
             self.post(self.guest, self.detail + "/mark", status="wish").location, "/login"
         )
 
-    def test_public_browse_search_tags_and_sources(self):
-        for title in self.movies:
-            self.assertIn(title, self.page(self.guest, "/"))
-        result = self.page(self.guest, "/", q="肖申克")
-        self.assertIn("肖申克的救赎", result)
-        self.assertNotIn("千与千寻", result)
-        animation = self.page(self.guest, "/", tag="动画")
-        self.assertIn("千与千寻", animation)
-        self.assertIn("飞屋环游记", animation)
-        self.assertNotIn("霸王别姬", animation)
-        self.assertNotIn("肖申克的救赎", self.page(self.guest, "/", q="肖申克", tag="动画"))
-        self.assertNotIn("楚门的世界", self.page(self.guest, "/", q="没有这部电影"))
-        source = next(
-            m
-            for m in json.loads(SAMPLE.read_text(encoding="utf-8"))
-            if m["title"] == "肖申克的救赎"
-        )
-        detail = self.page(self.guest, self.detail)
-        for part in (
-            source["title"],
-            str(source["year"]),
-            *source["directors"],
-            *source["tags"],
-            source["synopsis"],
-            str(source["source_rating"]),
-            source["source_url"],
-        ):
-            self.assertIn(part, detail)
-        for comment in source["comments"]:
-            self.assertIn(comment["nickname"], detail)
-            self.assertIn(comment["body"], detail)
-        self.assertEqual(self.guest.get("/movies/999999").status_code, 404)
-
     def test_tag_filter_follows_current_movie_links(self):
         name = "筛选回归类型"
+        self.fixture_movie("web-b", "业务乙片")
+        self.assertIn("业务乙片", self.page(self.guest, "/"))
         tag = next(self.conn.execute("INSERT INTO tag (name) VALUES (%s) RETURNING id", (name,)))
         self.addCleanup(self.conn.execute, "DELETE FROM tag WHERE id = %s", (tag["id"],))
         link = (self.movie, tag["id"])
@@ -141,8 +189,8 @@ class WebTests(DatabaseCase):
         self.conn.execute(insert_link, link)
         page = self.page(self.guest, "/", tag=name)
         self.assertIn(option, page)
-        self.assertIn("肖申克的救赎", page)
-        self.assertNotIn("千与千寻", page)
+        self.assertIn("业务甲片", page)
+        self.assertNotIn("业务乙片", page)
 
     def test_marks_change_and_clear_on_personal_page(self):
         client, uid = self.member("marks")
@@ -150,7 +198,7 @@ class WebTests(DatabaseCase):
         for value, label in (("wish", "想看"), ("watching", "在看"), ("watched", "看过")):
             self.post(client, self.detail + "/mark", status=value)
             page = self.page(client, profile)
-            self.assertIn("肖申克的救赎", page)
+            self.assertIn("业务甲片", page)
             self.assertIn(label, page)
         self.post(client, self.detail + "/mark", 400, status="不支持的状态")
         self.assertEqual(
@@ -160,7 +208,7 @@ class WebTests(DatabaseCase):
             {"status": "watched"},
         )
         self.post(client, self.detail + "/mark", status="")
-        self.assertNotIn("肖申克的救赎", self.page(client, profile))
+        self.assertNotIn("业务甲片", self.page(client, profile))
 
     def test_rating_and_review_lifecycles(self):
         author, uid = self.member("author")
@@ -387,11 +435,11 @@ class WebTests(DatabaseCase):
         other, _ = self.member("other")
         listing = self.post(owner, "/lists", name="周末双片", description="两部电影一起看").location
         assert listing is not None
-        other_movie = self.movies["千与千寻"]
+        other_movie = self.fixture_movie("web-b", "业务乙片")
         for movie, note in ((self.movie, "看希望"), (other_movie, "看成长")):
             self.post(owner, listing + "/items", movie_id=movie, note=note)
         detail = self.page(self.guest, listing)
-        for part in ("周末双片", "两部电影一起看", "肖申克的救赎", "千与千寻", "看希望", "看成长"):
+        for part in ("周末双片", "两部电影一起看", "业务甲片", "业务乙片", "看希望", "看成长"):
             self.assertIn(part, detail)
         self.assertIn("周末双片", self.page(other, "/lists"))
         self.assertIn("周末双片", self.page(owner, f"/users/{owner_id}"))
@@ -428,8 +476,10 @@ class WebTests(DatabaseCase):
         self.assertIn("影友writer", self.page(follower, "/social"))
         self.post(writer, self.detail + "/rating", stars="3")
         self.post(writer, self.detail + "/review", body="关注动态中的真实记录")
-        self.post(writer, f"/movies/{self.movies['千与千寻']}/review", body="更新的一条短评")
-        self.post(writer, f"/movies/{self.movies['霸王别姬']}/rating", stars="2")
+        second = self.fixture_movie("web-b", "业务乙片")
+        third = self.fixture_movie("web-c", "业务丙片")
+        self.post(writer, f"/movies/{second}/review", body="更新的一条短评")
+        self.post(writer, f"/movies/{third}/rating", stars="2")
         self.post(follower, self.detail + "/review", body="自己的动态不应在关注流出现")
         self.assertNotIn("关注动态中的真实记录", self.page(follower, "/social"))
         self.post(follower, f"/users/{follower_id}/follow", 400)
@@ -440,13 +490,13 @@ class WebTests(DatabaseCase):
             "影友writer",
             "我关注的人（1）",
             "关注动态中的真实记录",
-            "肖申克的救赎",
+            "业务甲片",
             "3 星",
             "2 星",
         ):
             self.assertIn(part, feed)
         self.assertNotIn("自己的动态不应在关注流出现", feed)
-        self.assertLess(feed.index("霸王别姬"), feed.index("更新的一条短评"))
+        self.assertLess(feed.index("业务丙片"), feed.index("更新的一条短评"))
         self.assertLess(feed.index("更新的一条短评"), feed.index("关注动态中的真实记录"))
         followers = self.page(writer, "/social")
         self.assertIn("我的粉丝（1）", followers)

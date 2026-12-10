@@ -22,7 +22,47 @@ def initialize_schema(conn: psycopg.Connection[DictRow]):
     conn.execute(ddl)
 
 
-def import_movie(conn: psycopg.Connection[DictRow], movie):
+def prune_source_reviews(conn: psycopg.Connection[DictRow], movie_id: int, movie):
+    comments = movie["comments"]
+    by_author = {c["author_id"]: c["source_id"] for c in comments}
+    if len(by_author) != len(comments) or len(set(by_author.values())) != len(comments):
+        raise ValueError(f"豆瓣条目 {movie['source_id']} 的来源作者或短评编号重复")
+
+    # 先锁住旧短评，再用单独的语句读点赞，看到加锁前已经提交的并发点赞。
+    replaced = conn.execute(
+        """SELECT s.user_id FROM short_review s JOIN app_user u ON u.id = s.user_id
+           WHERE s.movie_id = %s AND u.douban_user_id IS NOT NULL
+             AND NOT EXISTS (
+                 SELECT 1 FROM unnest(%s::text[], %s::text[]) AS incoming(author, comment)
+                 WHERE incoming.author = u.douban_user_id AND incoming.comment = s.douban_comment_id
+             ) FOR UPDATE OF s""",
+        (movie_id, list(by_author), list(by_author.values())),
+    ).fetchall()
+    if replaced:
+        owners = [r["user_id"] for r in replaced]
+        liked = conn.execute(
+            """SELECT s.douban_comment_id FROM review_like l
+               JOIN short_review s ON (s.user_id, s.movie_id) = (l.reviewer_id, l.movie_id)
+               WHERE l.movie_id = %s AND l.reviewer_id = ANY(%s) LIMIT 1""",
+            (movie_id, owners),
+        ).fetchone()
+        if liked:
+            raise ValueError(
+                f"豆瓣条目 {movie['source_id']} 的旧短评 {liked['douban_comment_id']} 已有点赞，"
+                "整批导入已取消"
+            )
+        conn.execute(
+            "DELETE FROM short_review WHERE movie_id = %s AND user_id = ANY(%s)",
+            (movie_id, owners),
+        )
+    conn.execute(
+        """DELETE FROM rating r USING app_user u WHERE u.id = r.user_id AND r.movie_id = %s
+           AND u.douban_user_id IS NOT NULL AND NOT (u.douban_user_id = ANY(%s::text[]))""",
+        (movie_id, list(by_author)),
+    )
+
+
+def import_movie(conn: psycopg.Connection[DictRow], movie, *, replace_source_reviews=False):
     row = conn.execute(
         """INSERT INTO movie
                (douban_id, title, release_year, synopsis, douban_score, douban_rating_count,
@@ -44,6 +84,8 @@ def import_movie(conn: psycopg.Connection[DictRow], movie):
         if not isinstance(values, list) or not values:
             raise ValueError(f"豆瓣条目 {movie['source_id']} 的 {field} 必须是非空列表")
     movie_id = row["id"]
+    if replace_source_reviews:
+        prune_source_reviews(conn, movie_id, movie)
 
     # 以本次条目列出的导演（含署名顺序）和类型为准。
     conn.execute("DELETE FROM movie_director WHERE movie_id = %s", (movie_id,))
@@ -104,12 +146,12 @@ def import_movie(conn: psycopg.Connection[DictRow], movie):
     return True
 
 
-def import_file(conn: psycopg.Connection[DictRow], path: Path):
+def import_file(conn: psycopg.Connection[DictRow], path: Path, *, replace_source_reviews=False):
     movies = json.loads(Path(path).read_text(encoding="utf-8"))
     applied = comments = 0
     with conn.transaction():
         for movie in movies:
-            if import_movie(conn, movie):
+            if import_movie(conn, movie, replace_source_reviews=replace_source_reviews):
                 applied += 1
                 comments += len(movie["comments"])
     return applied, comments, len(movies) - applied
@@ -122,6 +164,11 @@ def main():
     commands.add_parser("init", help="在新库中执行 schema.sql")
     loader = commands.add_parser("import-data", help="导入清洗后的电影和短评，可重复执行")
     loader.add_argument("file", type=Path, nargs="?", default=SAMPLE)
+    loader.add_argument(
+        "--replace-source-reviews",
+        action="store_true",
+        help="对更新的电影仅保留本次来源评价；替换涉及已获赞旧短评时整批回滚",
+    )
     args = parser.parse_args()
     dsn = database_dsn()
     if args.action == "create-db":
@@ -142,7 +189,9 @@ def main():
                 initialize_schema(conn)
                 print(f"已在 {conn.info.dbname} 建立表、约束、索引和视图")
             else:
-                movies, comments, skipped = import_file(conn, args.file)
+                movies, comments, skipped = import_file(
+                    conn, args.file, replace_source_reviews=args.replace_source_reviews
+                )
                 print(f"{conn.info.dbname} 已导入 {movies} 部电影、{comments} 条样本短评及其星级")
                 if skipped:
                     print(f"已跳过 {skipped} 部电影的旧快照或同一时刻的快照")
