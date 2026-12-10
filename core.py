@@ -50,6 +50,9 @@ def init_request(app):
 
     @app.before_request
     def load_user():
+        # 已登录时，下面的账号查询就会取得详情页的事务快照。
+        if request.endpoint == "movie_detail" and request.method in {"GET", "HEAD"}:
+            db().execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         g.user = None
         if request.method == "POST":
             expected = session.get("csrf_token", "")

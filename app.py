@@ -85,7 +85,7 @@ def catalogue():
     movies = (
         db()
         .execute(
-            """SELECT m.id, m.title, m.release_year, s.avg_stars, s.rating_count,
+            """SELECT m.id, m.title, m.release_year, round(s.avg_stars, 2) AS display_stars, s.rating_count,
                   ARRAY(SELECT t.name FROM movie_tag mt JOIN tag t ON t.id = mt.tag_id
                         WHERE mt.movie_id = m.id ORDER BY t.name) AS tags
            FROM movie m JOIN movie_stats s ON s.movie_id = m.id
@@ -97,7 +97,15 @@ def catalogue():
         )
         .fetchall()
     )
-    tags = db().execute("SELECT name FROM tag ORDER BY name").fetchall()
+    tags = (
+        db()
+        .execute(
+            """SELECT t.name FROM tag t
+           WHERE EXISTS (SELECT 1 FROM movie_tag mt WHERE mt.tag_id = t.id)
+           ORDER BY t.name"""
+        )
+        .fetchall()
+    )
     return render_template("catalogue.html", movies=movies, tags=tags, keyword=keyword, tag=tag)
 
 
@@ -106,7 +114,7 @@ def ranking():
     movies = (
         db()
         .execute(
-            """SELECT m.id, m.title, m.release_year, s.avg_stars, s.rating_count
+            """SELECT m.id, m.title, m.release_year, round(s.avg_stars, 2) AS display_stars, s.rating_count
            FROM movie_stats s JOIN movie m ON m.id = s.movie_id
            WHERE s.rating_count > 0
            ORDER BY s.avg_stars DESC, s.rating_count DESC, m.id"""
@@ -137,7 +145,10 @@ def movie_detail(movie_id):
            WHERE mt.movie_id = %s ORDER BY t.name""",
         (movie_id,),
     ).fetchall()
-    stats = conn.execute("SELECT * FROM movie_stats WHERE movie_id = %s", (movie_id,)).fetchone()
+    stats = conn.execute(
+        "SELECT s.*, round(s.avg_stars, 2) AS display_stars FROM movie_stats s WHERE movie_id = %s",
+        (movie_id,),
+    ).fetchone()
     viewer = g.user["id"] if g.user else None
     reviews = conn.execute(
         """SELECT r.user_id, r.body, r.created_at, r.source_url, u.nickname, s.stars,

@@ -18,7 +18,7 @@
     <div><a class="film-title" href="{{ url_for('movie_detail', movie_id=film.id) }}">{{ film.title }}</a>
       <div class="muted">{{ film.release_year }} · {{ film.tags|join(' / ') }}</div>
     </div>
-    <div class="score">{% if film.rating_count %}<strong>{{ '%.2f'|format(film.avg_stars) }}</strong> / 5
+    <div class="score">{% if film.rating_count %}<strong>{{ film.display_stars }}</strong> / 5
       <div class="muted">{{ film.rating_count }} 人评分</div>{% else %}暂无评分{% endif %}</div>
   </li>
   {% endfor %}

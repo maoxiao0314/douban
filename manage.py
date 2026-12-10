@@ -23,13 +23,8 @@ def initialize_schema(conn: psycopg.Connection[DictRow]):
 
 
 def import_movie(conn: psycopg.Connection[DictRow], movie):
-    for field in ("directors", "tags", "comments"):
-        values = movie.get(field)
-        if not isinstance(values, list) or not values:
-            raise ValueError(f"豆瓣条目 {movie['source_id']} 的 {field} 必须是非空列表")
-    row = next(
-        conn.execute(
-            """INSERT INTO movie
+    row = conn.execute(
+        """INSERT INTO movie
                (douban_id, title, release_year, synopsis, douban_score, douban_rating_count,
                 source_url, collected_at)
            VALUES (%(source_id)s, %(title)s, %(year)s, %(synopsis)s, %(source_rating)s,
@@ -38,10 +33,16 @@ def import_movie(conn: psycopg.Connection[DictRow], movie):
                release_year = EXCLUDED.release_year, synopsis = EXCLUDED.synopsis,
                douban_score = EXCLUDED.douban_score, douban_rating_count = EXCLUDED.douban_rating_count,
                source_url = EXCLUDED.source_url, collected_at = EXCLUDED.collected_at
+           WHERE movie.collected_at < EXCLUDED.collected_at
            RETURNING id""",
-            movie,
-        )
-    )
+        movie,
+    ).fetchone()
+    if row is None:
+        return False
+    for field in ("directors", "tags", "comments"):
+        values = movie.get(field)
+        if not isinstance(values, list) or not values:
+            raise ValueError(f"豆瓣条目 {movie['source_id']} 的 {field} 必须是非空列表")
     movie_id = row["id"]
 
     # 以本次条目列出的导演（含署名顺序）和类型为准。
@@ -100,14 +101,18 @@ def import_movie(conn: psycopg.Connection[DictRow], movie):
                 comment["source_url"],
             ),
         )
+    return True
 
 
 def import_file(conn: psycopg.Connection[DictRow], path: Path):
     movies = json.loads(Path(path).read_text(encoding="utf-8"))
+    applied = comments = 0
     with conn.transaction():
         for movie in movies:
-            import_movie(conn, movie)
-    return len(movies), sum(len(movie["comments"]) for movie in movies)
+            if import_movie(conn, movie):
+                applied += 1
+                comments += len(movie["comments"])
+    return applied, comments, len(movies) - applied
 
 
 def main():
@@ -137,8 +142,10 @@ def main():
                 initialize_schema(conn)
                 print(f"已在 {conn.info.dbname} 建立表、约束、索引和视图")
             else:
-                movies, comments = import_file(conn, args.file)
+                movies, comments, skipped = import_file(conn, args.file)
                 print(f"{conn.info.dbname} 已导入 {movies} 部电影、{comments} 条样本短评及其星级")
+                if skipped:
+                    print(f"已跳过 {skipped} 部电影的旧快照或同一时刻的快照")
 
 
 if __name__ == "__main__":

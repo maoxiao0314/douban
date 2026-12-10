@@ -11,7 +11,7 @@
 
 <section>
   <h2>本站评分</h2>
-  <p>{% if stats.rating_count %}<strong class="large-score">{{ '%.2f'|format(stats.avg_stars) }}</strong> / 5 星{% else %}暂无平均分{% endif %}
+  <p>{% if stats.rating_count %}<strong class="large-score">{{ stats.display_stars }}</strong> / 5 星{% else %}暂无平均分{% endif %}
     · {{ stats.rating_count }} 人评分（含导入的短评作者星级）</p>
   <table class="distribution"><caption>各星级评分人数</caption>
     <thead><tr>{% for n in range(1, 6) %}<th>{{ n }} 星</th>{% endfor %}</tr></thead>

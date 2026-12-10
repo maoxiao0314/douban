@@ -1,5 +1,5 @@
 import json
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -54,6 +54,12 @@ class PostgreSQLTests(DatabaseCase):
             )
             result[name] = [r["row"] for r in self.conn.execute(query)]
         return result
+
+    def import_snapshots(self, *movies):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "movies.json"
+            path.write_text(json.dumps(movies, ensure_ascii=False), encoding="utf-8")
+            return import_file(self.conn, path)
 
     def test_rating_range_unique_username_and_foreign_key(self):
         user = self.user("alice")
@@ -186,6 +192,60 @@ class PostgreSQLTests(DatabaseCase):
                     }
                     self.assertEqual(review, expected_review)
 
+    def test_import_skips_whole_older_and_equal_snapshots(self):
+        original, other, *_ = json.loads(SAMPLE.read_text(encoding="utf-8"))
+        comment = original["comments"][0]
+        later = (datetime.fromisoformat(original["collected_at"]) + timedelta(days=1)).isoformat()
+        newest = dict(
+            original,
+            collected_at=later,
+            title="更新片名",
+            source_rating=8.3,
+            directors=["新导演甲", "新导演乙"],
+            tags=["新类型"],
+            comments=[dict(comment, stars=2, body="更新短评", nickname="更新昵称")],
+        )
+        self.import_snapshots(original)
+        self.import_snapshots(newest)
+        current = self.snapshot()
+        movie = current["movie"][0]
+        self.assertEqual((movie["title"], movie["douban_score"]), ("更新片名", 8.3))
+        self.assertEqual(
+            {r["douban_comment_id"] for r in current["short_review"]},
+            {c["source_id"] for c in original["comments"]},
+        )
+        directors = self.conn.execute(
+            "SELECT d.name FROM movie_director md JOIN director d ON d.id = md.director_id "
+            "ORDER BY md.position"
+        )
+        self.assertEqual([d["name"] for d in directors], newest["directors"])
+        tags = self.conn.execute("SELECT name FROM movie_tag mt JOIN tag t ON t.id = mt.tag_id")
+        self.assertEqual([t["name"] for t in tags], newest["tags"])
+        updated = next(
+            self.conn.execute(
+                """SELECT stars, body, nickname FROM rating JOIN short_review USING (user_id, movie_id)
+               JOIN app_user ON id = user_id WHERE douban_user_id = %s""",
+                (comment["author_id"],),
+            )
+        )
+        self.assertEqual(updated, {"stars": 2, "body": "更新短评", "nickname": "更新昵称"})
+
+        stale = dict(
+            original,
+            directors=["旧导演"],
+            tags=["旧类型"],
+            comments=[comment, dict(comment, source_id="old-comment", author_id="old-author")],
+        )
+        same_in_utc = datetime.fromisoformat(later).astimezone(UTC).isoformat()
+        for timestamp in (original["collected_at"], same_in_utc):
+            with self.subTest(timestamp=timestamp):
+                counts = self.import_snapshots(dict(stale, collected_at=timestamp))
+                self.assertEqual(self.snapshot(), current)
+                self.assertEqual(counts, (0, 0, 1))
+
+        self.assertEqual(self.import_snapshots(stale, other), (1, len(other["comments"]), 1))
+        self.assertEqual(next(self.conn.execute("SELECT count(*) FROM movie"))["count"], 2)
+
     def test_reimport_preserves_local_users_ratings_lists_likes_and_follow(self):
         import_file(self.conn, SAMPLE)
         user = self.user("local")
@@ -223,8 +283,19 @@ class PostgreSQLTests(DatabaseCase):
             (listing["id"], movie),
         )
         before = self.snapshot()
-        import_file(self.conn, SAMPLE)
+        self.assertEqual(import_file(self.conn, SAMPLE), (0, 0, len(before["movie"])))
         self.assertEqual(self.snapshot(), before)
+
+        newer = json.loads(SAMPLE.read_text(encoding="utf-8"))[0]
+        newer["collected_at"] = (
+            datetime.fromisoformat(newer["collected_at"]) + timedelta(days=1)
+        ).isoformat()
+        self.assertEqual(self.import_snapshots(newer), (1, len(newer["comments"]), 0))
+        after = self.snapshot()
+        for records in (after["movie"], before["movie"]):
+            for record in records:
+                del record["collected_at"]
+        self.assertEqual(after, before)
 
     def test_failed_second_movie_rolls_back_entire_import(self):
         movies = json.loads(SAMPLE.read_text(encoding="utf-8"))
@@ -241,6 +312,10 @@ class PostgreSQLTests(DatabaseCase):
         import_file(self.conn, SAMPLE)
         before = self.snapshot()
         movies = json.loads(SAMPLE.read_text(encoding="utf-8"))
+        for movie in movies[:2]:
+            movie["collected_at"] = (
+                datetime.fromisoformat(movie["collected_at"]) + timedelta(days=1)
+            ).isoformat()
         first = dict(movies[0], title="本次未能提交的片名")
         second = movies[1]
         with TemporaryDirectory() as directory:

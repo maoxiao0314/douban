@@ -50,6 +50,19 @@ class WebTests(DatabaseCase):
         assert row is not None, "注册后应能查询到账号"
         return client, row["id"]
 
+    def fixture_movie(self, identifier, title):
+        movie = next(
+            self.conn.execute(
+                """INSERT INTO movie (douban_id, title, release_year, synopsis, douban_score,
+                                  douban_rating_count, source_url, collected_at)
+               VALUES (%s, %s, 2000, '榜单测试片', 0, 0, 'https://example.invalid/', now())
+               RETURNING id""",
+                (identifier, title),
+            )
+        )["id"]
+        self.addCleanup(self.conn.execute, "DELETE FROM movie WHERE id = %s", (movie,))
+        return movie
+
     def test_account_registration_login_logout(self):
         credentials = {"username": "reader", "password": "lab-test-pass"}
         self.post(
@@ -109,6 +122,27 @@ class WebTests(DatabaseCase):
             self.assertIn(comment["body"], detail)
         self.assertEqual(self.guest.get("/movies/999999").status_code, 404)
 
+    def test_tag_filter_follows_current_movie_links(self):
+        name = "筛选回归类型"
+        tag = next(self.conn.execute("INSERT INTO tag (name) VALUES (%s) RETURNING id", (name,)))
+        self.addCleanup(self.conn.execute, "DELETE FROM tag WHERE id = %s", (tag["id"],))
+        link = (self.movie, tag["id"])
+        insert_link = "INSERT INTO movie_tag (movie_id, tag_id) VALUES (%s, %s)"
+        option = f'<option value="{name}"'
+
+        self.conn.execute(insert_link, link)
+        self.assertIn(option, self.page(self.guest, "/", q="没有这部电影"))
+        self.conn.execute("DELETE FROM movie_tag WHERE (movie_id, tag_id) = (%s, %s)", link)
+        self.assertNotIn(option, self.page(self.guest, "/"))
+        self.assertEqual(
+            self.conn.execute("SELECT id FROM tag WHERE name = %s", (name,)).fetchone(), tag
+        )
+        self.conn.execute(insert_link, link)
+        page = self.page(self.guest, "/", tag=name)
+        self.assertIn(option, page)
+        self.assertIn("肖申克的救赎", page)
+        self.assertNotIn("千与千寻", page)
+
     def test_marks_change_and_clear_on_personal_page(self):
         client, uid = self.member("marks")
         profile = f"/users/{uid}"
@@ -158,26 +192,49 @@ class WebTests(DatabaseCase):
         self.assertNotIn("修改后的短评", visible)
         self.assertIn("另一位读者的短评", visible)
 
+    def test_average_display_and_unrounded_ranking(self):
+        first = self.fixture_movie("round-a", "均分甲片")
+        second = self.fixture_movie("round-b", "均分乙片")
+        voters = [
+            row["id"]
+            for row in self.conn.execute(
+                """INSERT INTO app_user (username, password_hash, nickname)
+                   SELECT 'round-' || n, 'test-hash', '评分读者' || n
+                   FROM generate_series(1, 24) n RETURNING id"""
+            )
+        ]
+
+        def rate(movie, users, stars):
+            self.conn.execute(
+                """INSERT INTO rating (movie_id, user_id, stars)
+                   SELECT %s, user_id, stars FROM unnest(%s::bigint[], %s::smallint[])
+                   AS votes(user_id, stars)""",
+                (movie, users, stars),
+            )
+
+        rate(first, voters[:8], [4] * 7 + [5])
+        catalogue = self.page(self.guest, "/", q="均分甲片")
+        self.assertIn("<strong>4.13</strong>", catalogue)
+        detail = self.page(self.guest, f"/movies/{first}")
+        self.assertIn('<strong class="large-score">4.13</strong>', detail)
+        ranking = self.page(self.guest, "/ranking")
+        self.assertRegex(ranking, r"均分甲片</a></td>\s*<td>4\.13</td><td>8</td>")
+
+        # 95/23 > 99/24，但两片均显示 4.13；按展示分再按人数会把甲片排在前面。
+        rate(first, voters[8:], [4] * 14 + [5] * 2)
+        rate(second, voters[:23], [4] * 20 + [5] * 3)
+        ranking = self.page(self.guest, "/ranking")
+        self.assertRegex(ranking, r"均分乙片</a></td>\s*<td>4\.13</td><td>23</td>")
+        self.assertRegex(ranking, r"均分甲片</a></td>\s*<td>4\.13</td><td>24</td>")
+        self.assertLess(ranking.index("均分乙片"), ranking.index("均分甲片"))
+
     def test_ranking_changes_after_rate_edit_delete(self):
         client, _ = self.member("rank")
         first_voter, _ = self.member("rank_first")
         second_voter, _ = self.member("rank_second")
 
-        def fixture_movie(identifier, title):
-            movie = next(
-                self.conn.execute(
-                    """INSERT INTO movie (douban_id, title, release_year, synopsis, douban_score,
-                                      douban_rating_count, source_url, collected_at)
-                   VALUES (%s, %s, 2000, '榜单测试片', 0, 0, 'https://example.invalid/', now())
-                   RETURNING id""",
-                    (identifier, title),
-                )
-            )["id"]
-            self.addCleanup(self.conn.execute, "DELETE FROM movie WHERE id = %s", (movie,))
-            return movie
-
-        first = fixture_movie("rank-a", "榜单甲片")
-        second = fixture_movie("rank-b", "榜单乙片")
+        first = self.fixture_movie("rank-a", "榜单甲片")
+        second = self.fixture_movie("rank-b", "榜单乙片")
         target = f"/movies/{first}"
         for movie, stars in ((first, "5"), (second, "4")):
             self.post(first_voter, f"/movies/{movie}/feedback", stars="5")
