@@ -2,6 +2,7 @@
 
 import json
 import re
+from html import unescape
 
 from app import app
 from manage import import_file
@@ -161,36 +162,155 @@ class WebTests(DatabaseCase):
         self.post(client, self.detail + "/mark", status="")
         self.assertNotIn("肖申克的救赎", self.page(client, profile))
 
-    def test_rating_review_edit_independently_and_only_own(self):
-        alice, uid = self.member("feedback")
-        bob, _ = self.member("second")
-        path = self.detail + "/feedback"
-        self.post(alice, path, stars="2", body="一次发表两项")
-        self.post(bob, path, stars="3", body="另一位读者的短评")
-        self.post(alice, path, stars="", body="修改后的短评")
-        self.post(alice, path, stars="4", body="")
-        for invalid in (
-            {"stars": "6", "body": "无效"},
-            {"stars": "2", "body": "字" * 1001},
-            {"stars": "", "body": ""},
-        ):
-            self.post(alice, path, 400, **invalid)
-        row = self.conn.execute(
-            "SELECT stars, body FROM activity WHERE (user_id, movie_id) = (%s,%s)",
-            (uid, self.movie),
-        ).fetchone()
-        self.assertEqual(row, {"stars": 4, "body": "修改后的短评"})
-        self.assertIn("修改后的短评", self.page(alice, f"/users/{uid}"))
-        self.post(alice, self.detail + "/rating/delete")
-        row = self.conn.execute(
-            "SELECT stars, body FROM activity WHERE (user_id, movie_id) = (%s,%s)",
-            (uid, self.movie),
-        ).fetchone()
-        self.assertEqual(row, {"stars": None, "body": "修改后的短评"})
-        self.post(alice, self.detail + "/review/delete")
-        visible = self.page(self.guest, self.detail)
-        self.assertNotIn("修改后的短评", visible)
-        self.assertIn("另一位读者的短评", visible)
+    def test_rating_and_review_lifecycles(self):
+        author, uid = self.member("author")
+        voter, voter_id = self.member("voter")
+        key = (uid, self.movie)
+        rating, review = self.detail + "/rating", self.detail + "/review"
+        rating_timestamp = "SELECT created_at FROM rating WHERE user_id = %s AND movie_id = %s"
+
+        def stats():
+            return next(
+                self.conn.execute("SELECT * FROM movie_stats WHERE movie_id = %s", (self.movie,))
+            )
+
+        def likes():
+            return self.conn.execute(
+                """SELECT reviewer_id, user_id, created_at FROM review_like
+                   WHERE movie_id = %s ORDER BY reviewer_id, user_id""",
+                (self.movie,),
+            ).fetchall()
+
+        def assert_activity(stars, body, published_at):
+            rows = self.conn.execute(
+                "SELECT stars, body, published_at FROM activity WHERE user_id = %s AND movie_id = %s",
+                key,
+            ).fetchall()
+            self.assertEqual(rows, [{"stars": stars, "body": body, "published_at": published_at}])
+
+        original_stats = stats()
+        self.post(author, review, body="初次短评", stars="1")
+        review_time = next(
+            self.conn.execute(
+                "SELECT created_at FROM short_review WHERE user_id = %s AND movie_id = %s", key
+            )
+        )["created_at"]
+        assert_activity(None, "初次短评", review_time)
+        self.assertEqual(stats(), original_stats)
+        self.post(voter, review, body="另一条有赞的短评")
+        self.post(author, f"{self.detail}/reviews/{voter_id}/like")
+        other_likes = likes()
+        self.assertEqual(len(other_likes), 1)
+        self.post(voter, f"{self.detail}/reviews/{uid}/like")
+        both_likes = likes()
+        self.assertEqual(len(both_likes), 2)
+
+        self.post(author, rating, stars="2", body="随请求带来的旧短评")
+        rating_time = next(self.conn.execute(rating_timestamp, key))["created_at"]
+        self.post(author, rating, stars="4")
+        self.post(author, rating, stars="4")
+        assert_activity(4, "初次短评", rating_time)
+        self.assertEqual(likes(), both_likes)
+        rated_stats = stats()
+        self.assertEqual(rated_stats["rating_count"], original_stats["rating_count"] + 1)
+        self.assertEqual(rated_stats["star_4"], original_stats["star_4"] + 1)
+
+        self.post(author, review, body="修改后的短评", stars="1")
+        assert_activity(4, "修改后的短评", rating_time)
+        self.assertEqual(stats(), rated_stats)
+        self.assertEqual(likes(), both_likes)
+        self.assertIn("修改后的短评", self.page(author, f"/users/{uid}"))
+
+        self.post(author, rating + "/delete")
+        assert_activity(None, "修改后的短评", review_time)
+        self.assertEqual(stats(), original_stats)
+        self.assertEqual(likes(), both_likes)
+
+        self.post(author, rating, stars="4")
+        new_rating_time = next(self.conn.execute(rating_timestamp, key))["created_at"]
+        self.post(author, review + "/delete")
+        assert_activity(4, None, new_rating_time)
+        self.assertEqual(stats(), rated_stats)
+        self.assertEqual(likes(), other_likes)
+        self.assertNotIn("修改后的短评", self.page(self.guest, self.detail))
+
+    def test_rating_and_review_validation_and_ownership(self):
+        author, uid = self.member("author")
+        other, _ = self.member("other")
+        rating, review = self.detail + "/rating", self.detail + "/review"
+        operations = [
+            (rating, {"stars": "2"}),
+            (review, {"body": "作者的短评"}),
+            (rating + "/delete", {}),
+            (review + "/delete", {}),
+        ]
+        for path, fields in operations:
+            self.assertEqual(self.post(self.guest, path, **fields).location, "/login")
+
+        self.post(author, rating, stars="2")
+        self.post(author, review + "/delete", 404)
+        self.post(author, review, body="作者的短评")
+        for stars in ("", "0", "6", "2.5"):
+            self.post(author, rating, 400, stars=stars)
+        for body in ("  ", "字" * 1001):
+            self.post(author, review, 400, body=body)
+        self.post(author, self.detail + "/feedback", 404, stars="5", body="旧表单")
+        self.post(other, rating + "/delete", 404)
+        self.post(other, review + "/delete", 404)
+        self.post(other, rating, stars="5")
+        self.post(other, review, body="另一位读者的短评")
+        self.post(other, rating + "/delete")
+        self.post(other, review + "/delete")
+        rows = self.conn.execute(
+            """SELECT a.user_id, a.stars, a.body FROM activity a JOIN app_user u ON u.id = a.user_id
+               WHERE a.movie_id = %s AND u.username IS NOT NULL""",
+            (self.movie,),
+        ).fetchall()
+        self.assertEqual(rows, [{"user_id": uid, "stars": 2, "body": "作者的短评"}])
+
+    def test_stale_forms_preserve_both_edits(self):
+        def edited_form(page, field, value):
+            forms = re.findall(r'<form\b[^>]*action="([^"]+)"[^>]*>(.*?)</form>', page, re.S)
+            action, form = next(
+                (url, markup) for url, markup in forms if f'name="{field}"' in markup
+            )
+            token = re.search(r'name="csrf_token"\s+value="([^"]+)"', form)
+            assert token is not None
+            fields = {"csrf_token": token[1]}
+            selected = re.search(r'<option value="(\d+)" selected', form)
+            if selected:
+                fields["stars"] = selected[1]
+            textarea = re.search(r'<textarea\b[^>]*name="body"[^>]*>(.*?)</textarea>', form, re.S)
+            if textarea:
+                fields["body"] = unescape(textarea[1])
+            self.assertEqual(fields[field], {"stars": "2", "body": "初版短评"}[field])
+            fields[field] = value
+            return action, fields
+
+        for first_field in ("stars", "body"):
+            with self.subTest(first_field=first_field):
+                client, uid = self.member("tabs_" + first_field)
+                key = (uid, self.movie)
+                self.conn.execute(
+                    "INSERT INTO rating (user_id, movie_id, stars) VALUES (%s,%s,2)", key
+                )
+                self.conn.execute(
+                    "INSERT INTO short_review (user_id, movie_id, body) VALUES (%s,%s,'初版短评')",
+                    key,
+                )
+                rating = edited_form(self.page(client, self.detail), "stars", "5")
+                review = edited_form(self.page(client, self.detail), "body", "新版短评")
+                for action, fields in (
+                    (rating, review) if first_field == "stars" else (review, rating)
+                ):
+                    self.assertEqual(client.post(action, data=fields).status_code, 303)
+                row = self.conn.execute(
+                    "SELECT stars, body FROM activity WHERE (user_id, movie_id) = (%s,%s)", key
+                ).fetchone()
+                self.assertEqual(row, {"stars": 5, "body": "新版短评"})
+                self.assertNotEqual(rating[0], review[0])
+                self.assertEqual(set(rating[1]), {"csrf_token", "stars"})
+                self.assertEqual(set(review[1]), {"csrf_token", "body"})
 
     def test_average_display_and_unrounded_ranking(self):
         first = self.fixture_movie("round-a", "均分甲片")
@@ -237,21 +357,21 @@ class WebTests(DatabaseCase):
         second = self.fixture_movie("rank-b", "榜单乙片")
         target = f"/movies/{first}"
         for movie, stars in ((first, "5"), (second, "4")):
-            self.post(first_voter, f"/movies/{movie}/feedback", stars="5")
-            self.post(second_voter, f"/movies/{movie}/feedback", stars=stars)
+            self.post(first_voter, f"/movies/{movie}/rating", stars="5")
+            self.post(second_voter, f"/movies/{movie}/rating", stars=stars)
 
         def ranks_first(first, second):
             page = self.page(self.guest, "/ranking")
             self.assertLess(page.index(first), page.index(second))
 
         ranks_first("榜单甲片", "榜单乙片")
-        self.post(client, target + "/feedback", stars="1")
+        self.post(client, target + "/rating", stars="1")
         ranks_first("榜单乙片", "榜单甲片")
         rated = self.page(self.guest, target)
         self.assertIn("3.67", rated)
         self.assertIn("3 人评分", rated)
         self.assertEqual(re.findall(r"<td>(\d+) 人</td>", rated), ["1", "0", "0", "0", "2"])
-        self.post(client, target + "/feedback", stars="5")
+        self.post(client, target + "/rating", stars="5")
         ranks_first("榜单甲片", "榜单乙片")
         self.post(client, target + "/rating/delete")
         self.assertEqual(
@@ -288,7 +408,7 @@ class WebTests(DatabaseCase):
     def test_review_like_count_and_cancel(self):
         author, author_id = self.member("author")
         voter, _ = self.member("voter")
-        self.post(author, self.detail + "/feedback", body="等待点赞的短评")
+        self.post(author, self.detail + "/review", body="等待点赞的短评")
         vote = f"{self.detail}/reviews/{author_id}"
         self.post(author, vote + "/like", 400)
         self.post(voter, vote + "/like")
@@ -306,10 +426,11 @@ class WebTests(DatabaseCase):
         follower, follower_id = self.member("reader")
         writer, writer_id = self.member("writer")
         self.assertIn("影友writer", self.page(follower, "/social"))
-        self.post(writer, self.detail + "/feedback", stars="3", body="关注动态中的真实记录")
-        self.post(writer, f"/movies/{self.movies['千与千寻']}/feedback", body="更新的一条短评")
-        self.post(writer, f"/movies/{self.movies['霸王别姬']}/feedback", stars="2")
-        self.post(follower, self.detail + "/feedback", body="自己的动态不应在关注流出现")
+        self.post(writer, self.detail + "/rating", stars="3")
+        self.post(writer, self.detail + "/review", body="关注动态中的真实记录")
+        self.post(writer, f"/movies/{self.movies['千与千寻']}/review", body="更新的一条短评")
+        self.post(writer, f"/movies/{self.movies['霸王别姬']}/rating", stars="2")
+        self.post(follower, self.detail + "/review", body="自己的动态不应在关注流出现")
         self.assertNotIn("关注动态中的真实记录", self.page(follower, "/social"))
         self.post(follower, f"/users/{follower_id}/follow", 400)
         self.post(follower, f"/users/{writer_id}/follow")
@@ -336,8 +457,9 @@ class WebTests(DatabaseCase):
 
     def test_form_token_required(self):
         client, uid = self.member("csrf")
-        result = client.post(self.detail + "/feedback", data={"stars": "4"})
-        self.assertEqual(result.status_code, 400)
+        for path, fields in (("/rating", {"stars": "4"}), ("/review", {"body": "无令牌短评"})):
+            result = client.post(self.detail + path, data=fields)
+            self.assertEqual(result.status_code, 400)
         self.assertIsNone(
-            self.conn.execute("SELECT 1 FROM rating WHERE user_id = %s", (uid,)).fetchone()
+            self.conn.execute("SELECT 1 FROM activity WHERE user_id = %s", (uid,)).fetchone()
         )

@@ -203,31 +203,18 @@ def set_mark(movie_id):
     return redirect(url_for("movie_detail", movie_id=movie_id), code=303)
 
 
-@app.post("/movies/<int:movie_id>/feedback")
+@app.post("/movies/<int:movie_id>/rating")
 @login_required
-def save_feedback(movie_id):
+def save_rating(movie_id):
     existing_movie(movie_id)
     stars = request.form.get("stars", "").strip()
-    body = request.form.get("body", "").strip()
-    if not stars and not body:
-        abort(400, "请选一个星级或填写短评。")
-    if stars and stars not in {"1", "2", "3", "4", "5"}:
+    if stars not in {"1", "2", "3", "4", "5"}:
         abort(400, "评分须为 1 至 5 星整数。")
-    if len(body) > 1000:
-        abort(400, "短评最多 1000 字。")
-    key = (g.user["id"], movie_id)
-    if stars:
-        db().execute(
-            """INSERT INTO rating (user_id, movie_id, stars) VALUES (%s, %s, %s)
-               ON CONFLICT (user_id, movie_id) DO UPDATE SET stars = EXCLUDED.stars""",
-            (*key, int(stars)),
-        )
-    if body:
-        db().execute(
-            """INSERT INTO short_review (user_id, movie_id, body) VALUES (%s, %s, %s)
-               ON CONFLICT (user_id, movie_id) DO UPDATE SET body = EXCLUDED.body""",
-            (*key, body),
-        )
+    db().execute(
+        """INSERT INTO rating (user_id, movie_id, stars) VALUES (%s, %s, %s)
+           ON CONFLICT (user_id, movie_id) DO UPDATE SET stars = EXCLUDED.stars""",
+        (g.user["id"], movie_id, int(stars)),
+    )
     return redirect(url_for("movie_detail", movie_id=movie_id), code=303)
 
 
@@ -239,6 +226,21 @@ def delete_rating(movie_id):
     )
     if result.rowcount == 0:
         abort(404, "你还没有给这部电影打分。")
+    return redirect(url_for("movie_detail", movie_id=movie_id), code=303)
+
+
+@app.post("/movies/<int:movie_id>/review")
+@login_required
+def save_review(movie_id):
+    existing_movie(movie_id)
+    body = request.form.get("body", "").strip()
+    if not 1 <= len(body) <= 1000:
+        abort(400, "短评须为 1 至 1000 个字符。")
+    db().execute(
+        """INSERT INTO short_review (user_id, movie_id, body) VALUES (%s, %s, %s)
+           ON CONFLICT (user_id, movie_id) DO UPDATE SET body = EXCLUDED.body""",
+        (g.user["id"], movie_id, body),
+    )
     return redirect(url_for("movie_detail", movie_id=movie_id), code=303)
 
 

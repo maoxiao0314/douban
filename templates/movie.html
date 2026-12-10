@@ -29,22 +29,29 @@
     </select></label>
     <button>保存状态</button>
   </form>
-  <form method="post" action="{{ url_for('save_feedback', movie_id=movie.id) }}">
+  <form method="post" action="{{ url_for('save_rating', movie_id=movie.id) }}" class="toolbar">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-    <label>我的评分 <select name="stars">
+    <label>我的评分 <select name="stars" required>
       <option value="">选择星级</option>
       {% for n in range(1, 6) %}<option value="{{ n }}"{% if own and own.stars == n %} selected{% endif %}>{{ n }} 星</option>{% endfor %}
     </select></label>
-    <label>我的短评 <textarea name="body" maxlength="1000" rows="3">{{ own.body if own and own.body else '' }}</textarea></label>
-    <p class="muted">评分和短评可分别保存，留空的项目保留原记录。</p>
-    <button>保存评价</button>
+    <button>保存评分</button>
   </form>
-  {% if own %}<div class="actions">
-    {% if own.stars %}<form method="post" action="{{ url_for('delete_rating', movie_id=movie.id) }}">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="quiet">删除我的评分</button></form>{% endif %}
-    {% if own.body %}<form method="post" action="{{ url_for('delete_review', movie_id=movie.id) }}">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="quiet">删除我的短评</button></form>{% endif %}
-  </div>{% endif %}
+  {% if own and own.stars %}
+  <form method="post" action="{{ url_for('delete_rating', movie_id=movie.id) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="quiet">删除我的评分</button>
+  </form>
+  {% endif %}
+  <form method="post" action="{{ url_for('save_review', movie_id=movie.id) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label>我的短评 <textarea name="body" maxlength="1000" rows="3" required>{{ own.body if own and own.body else '' }}</textarea></label>
+    <button>保存短评</button>
+  </form>
+  {% if own and own.body %}
+  <form method="post" action="{{ url_for('delete_review', movie_id=movie.id) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="quiet">删除我的短评</button>
+  </form>
+  {% endif %}
 </section>
 {% else %}<p><a href="{{ url_for('login') }}">登录</a>后可标记、评分、发表短评和点赞。</p>{% endif %}
 <section>
