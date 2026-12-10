@@ -1,0 +1,7 @@
+{% extends 'base.html' %}
+{% block title %}请求未完成{% endblock %}
+{% block content %}
+<h1>请求未完成（{{ error.code }}）</h1>
+<p>{{ error.description }}</p>
+<p><a href="{{ url_for('catalogue') }}">返回电影目录</a>{% if error.code == 401 %} · <a href="{{ url_for('login') }}">重新登录</a>{% endif %}</p>
+{% endblock %}

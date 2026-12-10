@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}我的关注{% endblock %}
+{% block content %}
+<h1>我的关注</h1>
+
+<h2>关注动态</h2>
+{% if feed %}
+<ul>
+  {% for entry in feed %}
+  <li>
+    <a href="{{ url_for('profile', user_id=entry.user_id) }}">{{ entry.nickname }}</a> 评价了
+    <a href="{{ url_for('movie_detail', movie_id=entry.movie_id) }}">{{ entry.title }}</a>
+    {% if entry.stars is not none %}· {{ entry.stars }} 星{% endif %}
+    · <time datetime="{{ entry.published_at.isoformat() }}">{{ entry.published_at.strftime('%Y-%m-%d %H:%M') }}</time>
+    {% if entry.body %}<p>{{ entry.body }}</p>{% endif %}
+  </li>
+  {% endfor %}
+</ul>
+{% else %}<p>关注的人还没有动态。</p>{% endif %}
+
+<h2>我关注的人（{{ following|length }}）</h2>
+{% if following %}
+<ul>{% for person in following %}
+  <li><a href="{{ url_for('profile', user_id=person.id) }}">{{ person.nickname }}</a></li>
+{% endfor %}</ul>
+{% else %}<p>还没有关注任何人。</p>{% endif %}
+
+<h2>我的粉丝（{{ followers|length }}）</h2>
+{% if followers %}
+<ul>{% for person in followers %}
+  <li><a href="{{ url_for('profile', user_id=person.id) }}">{{ person.nickname }}</a></li>
+{% endfor %}</ul>
+{% else %}<p>还没有粉丝。</p>{% endif %}
+
+{% if people %}
+<h2>其他本站用户</h2>
+<ul>{% for person in people %}
+  <li><a href="{{ url_for('profile', user_id=person.id) }}">{{ person.nickname }}</a></li>
+{% endfor %}</ul>
+{% endif %}
+{% endblock %}

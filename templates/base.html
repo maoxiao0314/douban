@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}电影{% endblock %} · 新豆瓣</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="{{ url_for('static', filename='site.css') }}">
+</head>
+<body>
+<header><nav aria-label="主导航">
+  <a class="brand" href="{{ url_for('catalogue') }}">新豆瓣</a>
+  <a href="{{ url_for('catalogue') }}">电影</a>
+  <a href="{{ url_for('ranking') }}">高分榜</a>
+  <a href="{{ url_for('community.lists') }}">片单</a>
+  {% if g.user %}
+    <a href="{{ url_for('community.social') }}">我的关注</a>
+    <a class="account" href="{{ url_for('profile', user_id=g.user.id) }}">{{ g.user.nickname }}</a>
+    <form action="{{ url_for('logout') }}" method="post">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button class="quiet">退出</button>
+    </form>
+  {% else %}
+    <a class="account" href="{{ url_for('login') }}">登录</a>
+    <a href="{{ url_for('register') }}">注册</a>
+  {% endif %}
+</nav></header>
+<main>
+  {% for message in get_flashed_messages() %}<p role="status" class="message">{{ message }}</p>{% endfor %}
+  {% block content %}{% endblock %}
+</main>
+</body></html>

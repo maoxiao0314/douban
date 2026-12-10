@@ -1,0 +1,20 @@
+[project]
+name = "douban-lab2"
+version = "0.1.0"
+description = "PostgreSQL 数据库课程作业：电影评分与兴趣社区"
+requires-python = ">=3.12"
+dependencies = ["Flask>=3.1,<4", "psycopg[binary]>=3.2,<4"]
+
+[dependency-groups]
+dev = ["ruff>=0.17", "ty>=1.2"]
+
+[[tool.uv.index]]
+name = "tuna"
+url = "https://pypi.tuna.tsinghua.edu.cn/simple"
+default = true
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]

@@ -1,0 +1,31 @@
+{% extends 'base.html' %}
+{% block title %}{{ person.nickname }}的记录{% endblock %}
+{% block content %}
+<h1>{{ person.nickname }}</h1>
+{% if person.username %}<p>用户名 {{ person.username }} · {{ person.registered_at.strftime('%Y-%m-%d') }} 注册</p>
+{% else %}<p>豆瓣样本短评作者</p>{% endif %}
+{% if g.user and not own %}
+<form method="post" action="{{ url_for('community.unfollow' if following else 'community.follow', user_id=person.id) }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <button>{{ '取消关注' if following else '关注' }}</button>
+</form>{% endif %}
+{% if own %}<section><h2>我的标记</h2>
+  {% if marked %}<ul>{% for m in marked %}<li>
+    <a href="{{ url_for('movie_detail', movie_id=m.id) }}">{{ m.title }}</a> · {{ marks[m.status] }}
+  </li>{% endfor %}</ul>{% else %}<p>还没有标记电影。</p>{% endif %}
+</section>{% endif %}
+<section><h2>评分与短评</h2>
+  {% for entry in posts %}<article>
+    <a href="{{ url_for('movie_detail', movie_id=entry.movie_id) }}">{{ entry.title }}</a>
+    {% if entry.stars %} · {{ entry.stars }} 星{% endif %} · {{ entry.published_at.strftime('%Y-%m-%d') }}
+    {% if entry.body %}<p class="user-text">{{ entry.body }}</p>{% endif %}
+  </article>{% else %}<p>还没有发表评价。</p>{% endfor %}
+</section>
+<section><h2>创建的片单</h2>
+  {% if lists %}<ul>{% for entry in lists %}<li>
+    <a href="{{ url_for('community.list_detail', list_id=entry.id) }}">{{ entry.name }}</a>
+    {% if entry.description %} · {{ entry.description }}{% endif %}
+  </li>{% endfor %}</ul>{% else %}<p>还没有创建片单。</p>{% endif %}
+  {% if own %}<a href="{{ url_for('community.lists') }}">去创建片单</a>{% endif %}
+</section>
+{% endblock %}

@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}片单{% endblock %}
+{% block content %}
+<h1>片单</h1>
+{% if lists %}
+<ul>
+  {% for entry in lists %}
+  <li>
+    <a href="{{ url_for('community.list_detail', list_id=entry.id) }}">{{ entry.name }}</a>
+    · {{ entry.movie_count }} 部 · <a href="{{ url_for('profile', user_id=entry.owner_id) }}">{{ entry.nickname }}</a>
+    · {{ entry.created_at.strftime('%Y-%m-%d') }}
+    {% if entry.description %}<p>{{ entry.description }}</p>{% endif %}
+  </li>
+  {% endfor %}
+</ul>
+{% else %}<p>还没有片单。</p>{% endif %}
+
+{% if g.user %}
+<h2>创建片单</h2>
+<form action="{{ url_for('community.create_list') }}" method="post">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <p><label>名称 <input name="name" maxlength="100" required></label></p>
+  <p><label>简介 <textarea name="description" maxlength="1000" rows="2"></textarea></label></p>
+  <button>创建片单</button>
+</form>
+{% endif %}
+{% endblock %}

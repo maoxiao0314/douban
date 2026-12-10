@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block title %}{{ movie_list.name }}{% endblock %}
+{% block content %}
+<h1>{{ movie_list.name }}</h1>
+<p><a href="{{ url_for('profile', user_id=movie_list.owner_id) }}">{{ movie_list.nickname }}</a>
+  创建于 {{ movie_list.created_at.strftime('%Y-%m-%d %H:%M') }} · {{ items|length }} 部电影</p>
+{% if movie_list.description %}<p>{{ movie_list.description }}</p>{% endif %}
+{% if items %}
+<ol>
+  {% for movie in items %}
+  <li>
+    <a href="{{ url_for('movie_detail', movie_id=movie.id) }}">{{ movie.title }}</a>（{{ movie.release_year }}）
+    {% if movie.note %}<p>推荐语 · {{ movie.note }}</p>{% endif %}
+    {% if is_owner %}
+    <form action="{{ url_for('community.remove_item', list_id=movie_list.id, movie_id=movie.id) }}" method="post">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button>移出片单</button>
+    </form>
+    {% endif %}
+  </li>
+  {% endfor %}
+</ol>
+{% else %}<p>片单里还没有电影。</p>{% endif %}
+
+{% if is_owner %}
+{% if choices %}
+<h2>添加电影</h2>
+<form action="{{ url_for('community.add_item', list_id=movie_list.id) }}" method="post">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <p><label>电影
+    <select name="movie_id" required>
+      {% for movie in choices %}
+      <option value="{{ movie.id }}">{{ movie.title }}（{{ movie.release_year }}）</option>
+      {% endfor %}
+    </select>
+  </label></p>
+  <p><label>推荐语 <textarea name="note" maxlength="1000" rows="2"></textarea></label></p>
+  <button>加入片单</button>
+</form>
+{% endif %}
+<form action="{{ url_for('community.delete_list', list_id=movie_list.id) }}" method="post">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <p><button>删除整个片单</button></p>
+</form>
+{% endif %}
+{% endblock %}

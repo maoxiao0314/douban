@@ -1,0 +1,27 @@
+{% extends 'base.html' %}
+{% block title %}电影目录{% endblock %}
+{% block content %}
+<h1>电影目录</h1>
+<form method="get" class="toolbar">
+  <label>片名关键词 <input name="q" type="search" value="{{ keyword }}"></label>
+  <label>类型 <select name="tag">
+    <option value="">全部类型</option>
+    {% for t in tags %}<option value="{{ t.name }}"{% if t.name == tag %} selected{% endif %}>{{ t.name }}</option>{% endfor %}
+  </select></label>
+  <button>查找</button>
+  {% if keyword or tag %}<a href="{{ url_for('catalogue') }}">清除条件</a>{% endif %}
+</form>
+{% if movies %}
+<ul class="catalogue">
+  {% for film in movies %}
+  <li>
+    <div><a class="film-title" href="{{ url_for('movie_detail', movie_id=film.id) }}">{{ film.title }}</a>
+      <div class="muted">{{ film.release_year }} · {{ film.tags|join(' / ') }}</div>
+    </div>
+    <div class="score">{% if film.rating_count %}<strong>{{ '%.2f'|format(film.avg_stars) }}</strong> / 5
+      <div class="muted">{{ film.rating_count }} 人评分</div>{% else %}暂无评分{% endif %}</div>
+  </li>
+  {% endfor %}
+</ul>
+{% else %}<p>没有找到匹配的电影。</p>{% endif %}
+{% endblock %}

@@ -1,0 +1,14 @@
+{% extends 'base.html' %}
+{% block title %}高分榜{% endblock %}
+{% block content %}
+<h1>电影高分榜</h1>
+<p>按本站平均星级排序。平均分相同，评分人数多的排在前面。</p>
+{% if movies %}<table>
+  <thead><tr><th>名次</th><th>电影</th><th>平均分（5 星）</th><th>评分人数</th></tr></thead>
+  <tbody>{% for film in movies %}<tr>
+    <td>{{ loop.index }}</td>
+    <td><a href="{{ url_for('movie_detail', movie_id=film.id) }}">{{ film.title }}</a></td>
+    <td>{{ '%.2f'|format(film.avg_stars) }}</td><td>{{ film.rating_count }}</td>
+  </tr>{% endfor %}</tbody>
+</table>{% else %}<p>有用户评分后，电影会出现在这里。</p>{% endif %}
+{% endblock %}

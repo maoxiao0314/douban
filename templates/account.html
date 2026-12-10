@@ -1,0 +1,16 @@
+{% extends 'base.html' %}
+{% set heading = '注册' if registering else '登录' %}
+{% block title %}{{ heading }}{% endblock %}
+{% block content %}
+<h1>{{ heading }}</h1>
+<form method="post" class="account-form">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <label>用户名 <input name="username" maxlength="40" autocomplete="username" required></label>
+  {% if registering %}<label>昵称 <input name="nickname" maxlength="80" autocomplete="nickname" required></label>{% endif %}
+  <label>密码{% if registering %}（8 至 128 个字符）{% endif %}
+    <input type="password" name="password" autocomplete="{{ 'new-password' if registering else 'current-password' }}"
+           {% if registering %}minlength="8" maxlength="128"{% endif %} required>
+  </label>
+  <button>{{ heading }}</button>
+</form>
+{% endblock %}
