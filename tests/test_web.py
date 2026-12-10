@@ -169,6 +169,23 @@ class WebTests(WebDatabaseCase):
             self.post(self.guest, self.detail + "/mark", status="wish").location, "/login"
         )
 
+    def test_search_treats_like_metacharacters_as_literal_text(self):
+        percent = self.fixture_movie("search-percent", "雨%夜")
+        underscore = self.fixture_movie("search-underscore", "雨_夜")
+        slash = self.fixture_movie("search-slash", r"雨\夜")
+        combined = self.fixture_movie("search-combined", r"雨\%_夜")
+        for keyword, expected in (
+            ("%", [percent, combined]),
+            ("_", [underscore, combined]),
+            ("\\", [slash, combined]),
+            ("雨\\", [slash, combined]),
+            (r"\%_", [combined]),
+        ):
+            with self.subTest(keyword=keyword):
+                page = self.page(self.guest, "/", q=keyword)
+                links = re.findall(r'class="film-title" href="/movies/(\d+)"', page)
+                self.assertCountEqual([int(movie_id) for movie_id in links], expected)
+
     def test_tag_filter_follows_current_movie_links(self):
         name = "筛选回归类型"
         self.fixture_movie("web-b", "业务乙片")
@@ -483,6 +500,9 @@ class WebTests(WebDatabaseCase):
         self.post(follower, self.detail + "/review", body="自己的动态不应在关注流出现")
         self.assertNotIn("关注动态中的真实记录", self.page(follower, "/social"))
         self.post(follower, f"/users/{follower_id}/follow", 400)
+        missing_id = max(follower_id, writer_id) + 1
+        missing = self.post(follower, f"/users/{missing_id}/follow", 404)
+        self.assertIn("用户不存在", missing.get_data(as_text=True))
         self.post(follower, f"/users/{writer_id}/follow")
         self.post(follower, f"/users/{writer_id}/follow", 409)
         feed = self.page(follower, "/social")
