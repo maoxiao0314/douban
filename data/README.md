@@ -17,5 +17,7 @@
 **复采。** 在项目根目录执行以下命令，先输出到新文件以便与提交样本比较。站点评分、人数及短评顺序会变化；每个条目的 `collected_at` 记录本次采集时间。
 
 ```sh
-python3 scripts/collect.py --output /tmp/douban-movies.json
+uv run --locked python scripts/collect.py --output /tmp/douban-movies.json
 ```
+
+当天用最终脚本单独复采，仍得到 5 部电影、10 条短评，其中 9 个短评编号与提交样本相同。把两份文件依次导入临时库，得到 11 个不同的作者与电影组合。课程测试与报告中的初始分数以仓库中的 `movies.json` 为准。
