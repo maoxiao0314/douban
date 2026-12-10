@@ -1,0 +1,7 @@
+.omx
+.venv/
+__pycache__/
+.ruff_cache/
+.playwright-mcp/
+.env
+.codex
