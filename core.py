@@ -24,7 +24,7 @@ def database_dsn():
 def db() -> psycopg.Connection[DictRow]:
     if "db" not in g:
         g.db = psycopg.Connection[DictRow].connect(
-            current_app.config["DATABASE"], row_factory=dict_row
+            current_app.config["DATABASE"], autocommit=True, row_factory=dict_row
         )
     return g.db
 
@@ -50,9 +50,6 @@ def init_request(app):
 
     @app.before_request
     def load_user():
-        # 已登录时，下面的账号查询就会取得详情页的事务快照。
-        if request.endpoint == "movie_detail" and request.method in {"GET", "HEAD"}:
-            db().execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         g.user = None
         if request.method == "POST":
             expected = session.get("csrf_token", "")
@@ -63,22 +60,13 @@ def init_request(app):
             g.user = (
                 db()
                 .execute(
-                    "SELECT id, nickname FROM app_user WHERE id = %s AND username IS NOT NULL",
+                    "SELECT id, nickname FROM app_user WHERE id = %s",
                     (session["user_id"],),
                 )
                 .fetchone()
             )
             if g.user is None:
                 session.clear()
-
-    @app.after_request
-    def finish_transaction(response):
-        if "db" in g:
-            if response.status_code < 400:
-                g.db.commit()
-            else:
-                g.db.rollback()
-        return response
 
     @app.teardown_appcontext
     def close_database(error):

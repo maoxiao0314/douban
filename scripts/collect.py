@@ -9,7 +9,6 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request, urlopen
-from urllib.robotparser import RobotFileParser
 
 ROOT = Path(__file__).resolve().parents[1]
 SAMPLE = (
@@ -71,20 +70,8 @@ USER_AGENT = "DoubanCourseSample/1.0"
 CHINA_TIME = timezone(timedelta(hours=8))
 
 
-def site_rules():
-    url = SITE + "/robots.txt"
-    rules = RobotFileParser(url)
-    with urlopen(Request(url, headers={"User-Agent": USER_AGENT}), timeout=20) as response:
-        if response.headers.get_content_type() != "text/plain":
-            raise RuntimeError("未取得移动站 robots.txt，采集已停止")
-        rules.parse(response.read().decode("utf-8").splitlines())
-    return rules
-
-
-def read_json(url, subject_url, rules):
-    if not rules.can_fetch(USER_AGENT, url):
-        raise PermissionError(f"robots.txt 禁止访问，采集已停止：{url}")
-    time.sleep(max(2, rules.crawl_delay(USER_AGENT) or 0))
+def read_json(url, subject_url):
+    time.sleep(2)
     request = Request(
         url,
         headers={
@@ -94,12 +81,7 @@ def read_json(url, subject_url, rules):
         },
     )
     with urlopen(request, timeout=20) as response:
-        if response.headers.get_content_type() != "application/json":
-            raise RuntimeError(f"未收到公开 JSON，采集已停止：{url}")
-        payload = json.load(response)
-        if not isinstance(payload, dict) or "error" in payload or payload.get("code"):
-            raise RuntimeError(f"来源未返回预期条目，采集已停止：{url}")
-        return payload
+        return json.load(response)
 
 
 def clean(text):
@@ -112,7 +94,9 @@ def excerpt(text, limit):
 
 
 def identifier(value):
-    return str(value).strip() if type(value) in (int, str) else ""
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        return ""
+    return str(value).strip()
 
 
 def sample_comments(entries, subject_id):
@@ -164,33 +148,16 @@ def sample_comments(entries, subject_id):
     return comments
 
 
-def collect(subject_id, rules):
+def collect(subject_id):
     subject_url = f"{SITE}/movie/subject/{subject_id}/"
     api = f"{SITE}/rexxar/api/v2/movie/{subject_id}"
-    movie = read_json(api, subject_url, rules)
-    rating = movie.get("rating")
-    if (
-        identifier(movie.get("id")) != subject_id
-        or not isinstance(rating, dict)
-        or rating.get("max") != 10
-    ):
-        raise ValueError(f"条目编号或十分制量表缺失：{subject_id}")
+    movie = read_json(api, subject_url)
+    rating = movie.get("rating") or {}
     year = identifier(movie.get("year"))
-    score, voters = rating.get("value"), rating.get("count")
     if not re.fullmatch(r"[1-9][0-9]{3}", year):
         raise ValueError(f"条目 {subject_id} 缺少四位上映年份")
-    if (
-        type(score) not in (int, float)
-        or not 0 <= score <= 10
-        or type(voters) is not int
-        or voters < 0
-    ):
-        raise ValueError(f"条目 {subject_id} 缺少有效豆瓣综合分或人数")
-    credits, genres = movie.get("directors"), movie.get("genres")
-    if not isinstance(credits, list) or not isinstance(genres, list):
-        raise ValueError(f"条目 {subject_id} 缺少导演或类型列表")
-    directors = [clean(d.get("name")) for d in credits if isinstance(d, dict)]
-    tags = [clean(tag) for tag in genres]
+    directors = [clean(d.get("name")) for d in movie.get("directors", []) if isinstance(d, dict)]
+    tags = [clean(tag) for tag in movie.get("genres", [])]
     result = {
         "source_id": subject_id,
         "source_url": subject_url,
@@ -199,20 +166,21 @@ def collect(subject_id, rules):
         "directors": list(dict.fromkeys(filter(None, directors))),
         "tags": list(dict.fromkeys(filter(None, tags))),
         "synopsis": excerpt(movie.get("intro"), 80),
-        "source_rating": score,
-        "source_rating_count": voters,
+        "source_rating": rating.get("value"),
+        "source_rating_count": rating.get("count"),
     }
     if not all((result["title"], result["directors"], result["tags"], result["synopsis"])):
-        raise ValueError(f"条目缺少必需内容：{subject_id}")
-    entries = read_json(f"{api}/interests?count={WINDOW_SIZE}", subject_url, rules).get("interests")
-    if not isinstance(entries, list):
-        raise ValueError(f"条目 {subject_id} 未返回短评列表")
+        raise ValueError(f"条目 {subject_id} 缺少必要内容")
+    if (
+        rating.get("max") != 10
+        or type(result["source_rating"]) not in (int, float)
+        or type(result["source_rating_count"]) is not int
+    ):
+        raise ValueError(f"条目 {subject_id} 缺少有效评分")
+    entries = read_json(f"{api}/interests?count={WINDOW_SIZE}", subject_url).get("interests", [])
     comments = sample_comments(entries, subject_id)
     if len(comments) < COMMENTS_PER_MOVIE:
-        raise ValueError(
-            f"条目 {subject_id} 的首个窗口仅有 {len(comments)} 条合格带星短评，"
-            f"需要 {COMMENTS_PER_MOVIE} 条"
-        )
+        raise ValueError(f"条目 {subject_id} 仅取得 {len(comments)} 条合格带星短评")
     result["collected_at"] = datetime.now(CHINA_TIME).isoformat(timespec="seconds")
     result["comments"] = comments
     return result
@@ -223,16 +191,11 @@ def main():
     parser.add_argument("ids", nargs="*", default=SAMPLE, help="豆瓣电影的数字条目 ID")
     parser.add_argument("--output", type=Path, default=ROOT / "data" / "movies.json")
     args = parser.parse_args()
-    if any(not re.fullmatch(r"[0-9]+", sid) for sid in args.ids):
-        parser.error("条目 ID 必须为数字")
-
     movies = []
-    requested = list(dict.fromkeys(args.ids))
     try:
-        rules = site_rules()
-        for subject_id in requested:
+        for subject_id in dict.fromkeys(args.ids):
             try:
-                movie = collect(subject_id, rules)
+                movie = collect(subject_id)
             except HTTPError as error:
                 if error.code not in (404, 410):
                     raise
@@ -240,14 +203,11 @@ def main():
                 continue
             movies.append(movie)
             print(f"{movie['title']}（{subject_id}），短评 {len(movie['comments'])} 条", flush=True)
-    except (OSError, RuntimeError, ValueError) as error:
-        parser.exit(1, f"停止采集，原输出文件已保留。{error}\n")
-    if len(movies) != len(requested):
-        parser.exit(1, f"仅取得 {len(movies)}/{len(requested)} 部电影，原输出文件已保留。\n")
-    # 完成这批请求后才替换输出，遇到访问限制时保留原有样本。
-    temporary = args.output.with_suffix(args.output.suffix + ".tmp")
-    temporary.write_text(json.dumps(movies, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    temporary.replace(args.output)
+    except (OSError, ValueError) as error:
+        parser.exit(1, f"停止采集：{error}\n")
+    args.output.write_text(
+        json.dumps(movies, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 [project]
-name = "douban-lab2"
+name = "douban"
 version = "0.1.0"
-description = "PostgreSQL 数据库课程作业：电影评分与兴趣社区"
+description = "电影评分与兴趣社区"
 requires-python = ">=3.12"
 dependencies = ["Flask>=3.1,<4", "psycopg[binary]>=3.2,<4", "Werkzeug>=3.1,<4"]
 

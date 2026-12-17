@@ -39,7 +39,7 @@ uv run --locked python manage.py init
 uv run --locked python manage.py import-data
 ```
 
-`create-db` 使用第 2 步的库名，同名库已存在时会提示。`init` 在**空库**执行 `schema.sql`，只需一次。已有作业表的库直接进入日常启动，需要更新样本时按下文选择导入方式。`import-data` 默认读取仓库的 `data/movies.json`，空库首次导入应显示 50 部电影、1,000 条短评及其星级。
+`create-db` 使用第 2 步的库名，同名库已存在时会提示。`init` 在**空库**执行 `schema.sql`，只需一次。已有作业表的库直接进入日常启动，需要更新样本时按下文导入。`import-data` 默认读取仓库的 `data/movies.json`，空库首次导入应显示 50 部电影、1,000 条短评及其星级。
 
 ### 4. 日常启动
 
@@ -53,14 +53,11 @@ uv run --locked flask --app app run --host 127.0.0.1 --port 5050
 
 ### 已有数据时如何导入
 
-下面两条命令是两种选择。示例使用随仓库提供的文件，导入新采集文件时将路径换成该文件。
+```sh
+uv run --locked python manage.py import-data data/movies.json
+```
 
-| 目的 | 命令 | 对已有来源评价的影响 |
-| --- | --- | --- |
-| 普通更新 | `uv run --locked python manage.py import-data data/movies.json` | 新增或更新文件中列出的评价，保留本次未列出的来源评价。 |
-| 让某部电影的来源评价与新采集窗口一致 | `uv run --locked python manage.py import-data --replace-source-reviews data/movies.json` | 对文件中获准更新的电影，移除窗口外的来源短评与对应评分。若替换会移除或换号一条已获赞的旧评，整批回滚。 |
-
-两种导入都按**每部电影的采集时间**判断。时间相同或更早就整部跳过，因此对同一份较新文件要在首次导入时选定方式。重导仓库归档应显示导入 0 部、跳过 50 部。本地账号的评分、短评、观影状态、片单、点赞和关注关系均受保护，导入失败会回滚整个文件。[导入事务与用户关联](docs/数据库设计.md#采集时间与导入事务)
+导入按**每部电影的采集时间**判断：时间相同或更早就整部跳过，较新的快照更新电影资料、导演、类型和文件中列出的来源评价，保留本次未列出的来源评价。重导仓库归档应显示导入 0 部、跳过 50 部。本地账号的评分、短评、观影状态、片单、点赞和关注关系不受影响，导入失败会回滚整个文件。[导入事务与用户关联](docs/数据库设计.md#采集时间与导入事务)
 
 ### 个人课程 Docker 环境（可选）
 
@@ -76,7 +73,7 @@ export PGDATABASE=douban_lab2
 
 ## 测试与检查
 
-配置好 PostgreSQL 连接后，在仓库根目录运行以下命令。四个数据库测试类会在同一实例各自创建随机命名的 `douban_test_…` 临时库，用完自动删除。测试自行建表并读取样本，可以在首次导入作业数据之前运行。
+配置好 PostgreSQL 连接后，在仓库根目录运行以下命令。三个数据库测试类会在同一实例各自创建随机命名的 `douban_test_…` 临时库，用完自动删除。测试自行建表并读取样本，可以在首次导入作业数据之前运行。
 
 ```sh
 uv run --locked python -m unittest discover -s tests -v
@@ -98,7 +95,7 @@ uv run --locked ty check
 | [数据库设计](docs/数据库设计.md) · [建表 SQL](schema.sql) | 13 张表的 ER 图与字段字典，包含拆表、索引、评分统计、导入及事务的设计依据 |
 | [数据说明](data/README.md) · [清洗后的样本](data/movies.json) | 选片、采集日期、来源字段、清洗规则及 1,000 份个人星级的分布 |
 | [采集脚本](scripts/collect.py) · [导入程序](manage.py) | 从公开电影及短评窗口生成归档，再按采集时间写入 PostgreSQL |
-| [测试记录](docs/测试记录.md) | 37 项自动化用例的输入、预期与实际输出，以及独立连接和浏览器实测 |
+| [测试记录](docs/测试记录.md) | 31 项自动化用例的输入、预期与实际输出，以及浏览器实测 |
 | [AI 使用日志](docs/AI使用日志.md) | 学生确认的设计、ChatGPT 的参与范围、Codex 提示原文和可追溯的实现改动 |
 | [课程原题](docs/大作业二：豆瓣系统开发.pdf) | 功能、技术、评分与提交要求 |
 

@@ -1,8 +1,15 @@
 import os
 import secrets
 
+import psycopg
 from flask import Flask, abort, flash, g, redirect, render_template, request, session, url_for
-from werkzeug.exceptions import HTTPException
+from psycopg.errors import (
+    CheckViolation,
+    ForeignKeyViolation,
+    NotNullViolation,
+    UniqueViolation,
+)
+from werkzeug.exceptions import BadRequest, Conflict, HTTPException, NotFound
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from community import bp as community
@@ -29,6 +36,32 @@ def error_page(error):
     return render_template("error.html", error=error), error.code
 
 
+INTEGRITY_ERRORS = (
+    (UniqueViolation, 409, "记录已存在，不能重复提交。"),
+    (ForeignKeyViolation, 404, "引用的记录不存在。"),
+    (CheckViolation, 400, "提交的数据不符合约束。"),
+    (NotNullViolation, 400, "缺少必填内容。"),
+)
+
+
+def error_response(code, message):
+    error = {400: BadRequest, 404: NotFound, 409: Conflict}[code](description=message)
+    return render_template("error.html", error=error), code
+
+
+@app.errorhandler(psycopg.IntegrityError)
+def integrity_error(error):
+    for kind, code, message in INTEGRITY_ERRORS:
+        if isinstance(error, kind):
+            return error_response(code, message)
+    return error_response(400, "提交的数据不符合约束。")
+
+
+@app.errorhandler(psycopg.DataError)
+def data_error(error):
+    return error_response(400, "提交的数据格式无效。")
+
+
 @app.route("/register", methods=["GET", "POST"])
 def register():
     if request.method == "GET":
@@ -36,17 +69,12 @@ def register():
     username = request.form.get("username", "").strip()
     nickname = request.form.get("nickname", "").strip()
     password = request.form.get("password", "")
-    if not 1 <= len(username) <= 40 or not 1 <= len(nickname) <= 80:
-        abort(400, "用户名须为 1 至 40 字，昵称须为 1 至 80 字。")
-    if not 8 <= len(password) <= 128:
-        abort(400, "密码须为 8 至 128 个字符。")
-    result = db().execute(
-        """INSERT INTO app_user (username, nickname, password_hash) VALUES (%s, %s, %s)
-           ON CONFLICT (username) DO NOTHING""",
+    if len(password) < 8:
+        abort(400, "密码至少 8 个字符。")
+    db().execute(
+        "INSERT INTO app_user (username, nickname, password_hash) VALUES (%s, %s, %s)",
         (username, nickname, generate_password_hash(password)),
     )
-    if result.rowcount == 0:
-        abort(409, "这个用户名已被注册。")
     flash("注册成功，请用新账号登录。")
     return redirect(url_for("login"), code=303)
 
@@ -186,34 +214,28 @@ def movie_detail(movie_id):
 @app.post("/movies/<int:movie_id>/mark")
 @login_required
 def set_mark(movie_id):
-    existing_movie(movie_id)
-    status = request.form.get("status")
+    status = request.form.get("status", "")
     key = (g.user["id"], movie_id)
     if status == "":
         db().execute("DELETE FROM watch_mark WHERE user_id = %s AND movie_id = %s", key)
-    elif status in MARKS:
+    else:
         db().execute(
             """INSERT INTO watch_mark (user_id, movie_id, status) VALUES (%s, %s, %s)
                ON CONFLICT (user_id, movie_id) DO UPDATE SET status = EXCLUDED.status,
                    updated_at = CURRENT_TIMESTAMP""",
             (*key, status),
         )
-    else:
-        abort(400, "请选择有效的观看状态。")
     return redirect(url_for("movie_detail", movie_id=movie_id), code=303)
 
 
 @app.post("/movies/<int:movie_id>/rating")
 @login_required
 def save_rating(movie_id):
-    existing_movie(movie_id)
-    stars = request.form.get("stars", "").strip()
-    if stars not in {"1", "2", "3", "4", "5"}:
-        abort(400, "评分须为 1 至 5 星整数。")
+    stars = request.form.get("stars", type=int)
     db().execute(
         """INSERT INTO rating (user_id, movie_id, stars) VALUES (%s, %s, %s)
            ON CONFLICT (user_id, movie_id) DO UPDATE SET stars = EXCLUDED.stars""",
-        (g.user["id"], movie_id, int(stars)),
+        (g.user["id"], movie_id, stars),
     )
     return redirect(url_for("movie_detail", movie_id=movie_id), code=303)
 
@@ -221,21 +243,16 @@ def save_rating(movie_id):
 @app.post("/movies/<int:movie_id>/rating/delete")
 @login_required
 def delete_rating(movie_id):
-    result = db().execute(
+    db().execute(
         "DELETE FROM rating WHERE user_id = %s AND movie_id = %s", (g.user["id"], movie_id)
     )
-    if result.rowcount == 0:
-        abort(404, "你还没有给这部电影打分。")
     return redirect(url_for("movie_detail", movie_id=movie_id), code=303)
 
 
 @app.post("/movies/<int:movie_id>/review")
 @login_required
 def save_review(movie_id):
-    existing_movie(movie_id)
     body = request.form.get("body", "").strip()
-    if not 1 <= len(body) <= 1000:
-        abort(400, "短评须为 1 至 1000 个字符。")
     db().execute(
         """INSERT INTO short_review (user_id, movie_id, body) VALUES (%s, %s, %s)
            ON CONFLICT (user_id, movie_id) DO UPDATE SET body = EXCLUDED.body""",
@@ -247,11 +264,9 @@ def save_review(movie_id):
 @app.post("/movies/<int:movie_id>/review/delete")
 @login_required
 def delete_review(movie_id):
-    result = db().execute(
+    db().execute(
         "DELETE FROM short_review WHERE user_id = %s AND movie_id = %s", (g.user["id"], movie_id)
     )
-    if result.rowcount == 0:
-        abort(404, "你还没有为这部电影写短评。")
     return redirect(url_for("movie_detail", movie_id=movie_id), code=303)
 
 

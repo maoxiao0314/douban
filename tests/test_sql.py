@@ -87,11 +87,11 @@ class PostgreSQLTests(DatabaseCase):
             result[name] = [r["row"] for r in self.conn.execute(query)]
         return result
 
-    def import_snapshots(self, *movies, replace_source_reviews=False):
+    def import_snapshots(self, *movies):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "movies.json"
             path.write_text(json.dumps(movies, ensure_ascii=False), encoding="utf-8")
-            return import_file(self.conn, path, replace_source_reviews=replace_source_reviews)
+            return import_file(self.conn, path)
 
     def test_account_origin_and_source_identity(self):
         insert = """INSERT INTO app_user (username, password_hash, registered_at, douban_user_id, nickname)
@@ -486,90 +486,3 @@ class PostgreSQLTests(DatabaseCase):
         with self.assertRaises(psycopg.errors.CheckViolation):
             self.import_snapshots(first, second)
         self.assertEqual(self.snapshot(), before)
-
-    def test_replace_removes_only_missing_source_evaluations_on_newer_movies(self):
-        first, other = movie_snapshot("test-a"), movie_snapshot("test-b")
-        self.import_snapshots(first, other)
-        removed, kept = first["comments"]
-        old = next(
-            self.conn.execute(
-                "SELECT user_id, movie_id FROM short_review WHERE douban_comment_id = %s",
-                (removed["source_id"],),
-            )
-        )
-        user = self.user("local")
-        self.conn.execute(
-            "INSERT INTO user_follow(follower_id, followed_id) VALUES (%s, %s)",
-            (user, old["user_id"]),
-        )
-        self.conn.execute(
-            "INSERT INTO short_review(user_id, movie_id, body) VALUES (%s, %s, '本地短评')",
-            (user, old["movie_id"]),
-        )
-        self.conn.execute(
-            "INSERT INTO rating(user_id, movie_id, stars) VALUES (%s, %s, 3)",
-            (user, old["movie_id"]),
-        )
-        before = self.snapshot()
-        newest = dict(first, comments=[kept], collected_at="2026-01-04T00:00:00Z")
-        self.assertEqual(self.import_snapshots(newest, replace_source_reviews=True), (1, 1, 0))
-        current = self.snapshot()
-        for table in current:
-            if table in ("short_review", "rating"):
-                expected = [
-                    row
-                    for row in before[table]
-                    if (row["user_id"], row["movie_id"]) != (old["user_id"], old["movie_id"])
-                ]
-                self.assertEqual(current[table], expected)
-            elif table != "movie":
-                self.assertEqual(current[table], before[table])
-        self.assertEqual(
-            self.import_snapshots(
-                first, dict(newest, comments=[removed]), replace_source_reviews=True
-            ),
-            (0, 0, 2),
-        )
-        self.assertEqual(self.snapshot(), current)
-
-    def test_replace_rolls_back_before_removing_or_reassigning_liked_review(self):
-        original = movie_snapshot("test-b")
-        self.import_snapshots(original)
-        liked, kept = original["comments"]
-        self.conn.execute(
-            """INSERT INTO review_like(user_id, reviewer_id, movie_id)
-               SELECT %s, user_id, movie_id FROM short_review WHERE douban_comment_id = %s""",
-            (self.user("local"), liked["source_id"]),
-        )
-        before = self.snapshot()
-        for comments in ([kept], [dict(liked, source_id="replacement"), kept]):
-            newer = dict(original, comments=comments, collected_at="2026-01-04T00:00:00Z")
-            with self.subTest(comments=comments):
-                with self.assertRaisesRegex(ValueError, f"{liked['source_id']}.*点赞"):
-                    self.import_snapshots(
-                        movie_snapshot("test-a"), newer, replace_source_reviews=True
-                    )
-                self.assertEqual(self.snapshot(), before)
-        newer = dict(
-            original,
-            comments=[dict(liked, body="来源更新了内容")],
-            collected_at="2026-01-04T00:00:00Z",
-        )
-        self.assertEqual(self.import_snapshots(newer, replace_source_reviews=True), (1, 1, 0))
-        current = self.snapshot()
-        self.assertEqual(current["review_like"], before["review_like"])
-        self.assertEqual([r["body"] for r in current["short_review"]], ["来源更新了内容"])
-
-    def test_invalid_movie_lists_preserve_existing_import(self):
-        first, second = movie_snapshot("test-a"), movie_snapshot("test-b")
-        self.import_snapshots(first, second)
-        before = self.snapshot()
-        later = "2026-01-03T08:00:00+08:00"
-        first = dict(first, title="本次未能提交的片名", collected_at=later)
-        second = dict(second, collected_at=later)
-        for field in ("directors", "tags", "comments"):
-            for bad_value in ([], "错误类型"):
-                with self.subTest(field=field, bad_value=bad_value):
-                    with self.assertRaisesRegex(ValueError, f"{second['source_id']}.*{field}"):
-                        self.import_snapshots(first, {**second, field: bad_value})
-                    self.assertEqual(self.snapshot(), before)

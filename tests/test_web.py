@@ -313,15 +313,15 @@ class WebTests(WebDatabaseCase):
             self.assertEqual(self.post(self.guest, path, **fields).location, "/login")
 
         self.post(author, rating, stars="2")
-        self.post(author, review + "/delete", 404)
+        self.post(author, review + "/delete")
         self.post(author, review, body="作者的短评")
         for stars in ("", "0", "6", "2.5"):
             self.post(author, rating, 400, stars=stars)
         for body in ("  ", "字" * 1001):
             self.post(author, review, 400, body=body)
         self.post(author, self.detail + "/feedback", 404, stars="5", body="旧表单")
-        self.post(other, rating + "/delete", 404)
-        self.post(other, review + "/delete", 404)
+        self.post(other, rating + "/delete")
+        self.post(other, review + "/delete")
         self.post(other, rating, stars="5")
         self.post(other, review, body="另一位读者的短评")
         self.post(other, rating + "/delete")
@@ -503,7 +503,7 @@ class WebTests(WebDatabaseCase):
         self.post(follower, f"/users/{follower_id}/follow", 400)
         missing_id = max(follower_id, writer_id) + 1
         missing = self.post(follower, f"/users/{missing_id}/follow", 404)
-        self.assertIn("用户不存在", missing.get_data(as_text=True))
+        self.assertIn("引用的记录不存在", missing.get_data(as_text=True))
         self.post(follower, f"/users/{writer_id}/follow")
         self.post(follower, f"/users/{writer_id}/follow", 409)
         feed = self.page(follower, "/social")

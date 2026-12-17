@@ -3,6 +3,5 @@
 __pycache__/
 .ruff_cache/
 .playwright-mcp/
-/data/movies.json.tmp
 .env
 .codex
